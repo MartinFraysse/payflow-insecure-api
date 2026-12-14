@@ -341,7 +341,7 @@ git push --force-with-lease=main:0f2413f3bf56eef0359a6a1c1d68d2db362a604f origin
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | 🔄 | — |
+| 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | ✅ | — |
 | 9.1 | Rédiger les sections 1, 2, 5 (A) | ⬜ | §1, §2, §5 |
 | 9.2 | Rédiger les sections 3, 4 (B) | ⬜ | §3, §4 |
 | 9.3 | Relecture : une page maximum | ⬜ | — |
