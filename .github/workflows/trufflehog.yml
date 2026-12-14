@@ -1,0 +1,30 @@
+name: Secrets - TruffleHog
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trufflehog:
+    name: TruffleHog (secrets vérifiés)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout avec tout l'historique
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scanner les secrets actifs
+        uses: trufflesecurity/trufflehog@main
+        with:
+          version: "3.100.1"
+          # --fail est déjà ajouté par l'action : le répéter ferait planter TruffleHog
+          # ("flag 'fail' cannot be repeated").
+          extra_args: --only-verified
