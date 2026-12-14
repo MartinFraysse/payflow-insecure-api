@@ -12,7 +12,7 @@
 | Section | Branche | Qui | État |
 |---|---|---|---|
 | 0. Mise en place | `main` | A | ✅ |
-| 1. Purge de l'historique | `main` (directement) | A | 🔄 |
+| 1. Purge de l'historique | `main` (directement) | A | ✅ |
 | 2. C1 Secrets | `fix/c1-secrets-management` | A | ⬜ |
 | 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ⬜ |
 | 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
@@ -72,7 +72,7 @@ git branch -D fix/c1-secrets-management   # (idem pour les 7 autres)
 | 1.4 | Vérification : `.env` absent, scans **après** purge | ✅ | §1 |
 | 1.5 | Force-push de `main` sur GitHub | ✅ | — |
 | 1.6 | Prévenir B (« c'est poussé », il re-clone) | ✅ | — |
-| 1.7 | Préparer le dossier de travail (dossier purgé, suivi de `origin/main`) | 🔄 | — |
+| 1.7 | Préparer le dossier de travail (dossier purgé, suivi de `origin/main`) | ✅ | — |
 
 **1.1 Inventaire, fait à la main avant les scanners** (pour savoir ce qu'ils doivent trouver)
 
@@ -237,6 +237,16 @@ git push --force-with-lease=main:0f2413f3bf56eef0359a6a1c1d68d2db362a604f origin
 
 **1.6** B prévenu : il re-clone le dépôt et ne réutilise pas son ancienne copie, qui contient l'ancien historique.
 
+**1.7 Dossier de travail**
+- On travaille désormais dans `payflow-purge/`. L'ancien dossier `payflow-insecure-api/` garde l'ancien historique, avec les secrets : **ne jamais pousser depuis lui**.
+- Les branches de chantier ont été recréées depuis le `main` purgé (`02fc26a`).
+
+```bash
+git branch -u origin/main main
+```
+- Relie le `main` local au `main` de GitHub (`-u` = *upstream*). `filter-repo` avait coupé ce lien en retirant `origin` ; sans lui, `git pull` ne sait pas d'où tirer et `git status` ne dit plus si on est en avance ou en retard.
+- Vérification avec `git branch -vv` : la ligne `main` affiche `[origin/main]`.
+
 ---
 
 ## 2. C1 Secrets : `fix/c1-secrets-management`
@@ -352,3 +362,15 @@ git push --force-with-lease=main:0f2413f3bf56eef0359a6a1c1d68d2db362a604f origin
 **9.0** Le suivi et les deux rapports Gitleaks (valeurs masquées par `--redact`) sont versionnés dans `docs/tmp/`.
 - **Laissés hors du dépôt :** `secrets_a_purger.txt` (secrets en clair : le committer annulerait la purge) et les PDF de cours (supports de l'intervenant, dépôt public).
 - `git add` fichier par fichier plutôt que `git add docs/`, pour ne rien embarquer par erreur. Après le commit, Gitleaks doit toujours trouver **1** fuite (la clé de test).
+
+```bash
+git push -u origin docs/decisions
+```
+- Envoie la branche sur GitHub. `-u` relie la branche locale à la branche distante, pour les prochains `push` et `pull`.
+
+```bash
+gh repo set-default MartinFraysse/payflow-insecure-api
+gh pr create --base main --title "..." --body "..."
+```
+- `set-default` : notre dépôt est un fork, et `gh` ne savait pas s'il devait ouvrir la PR sur le fork ou sur le dépôt du prof. On choisit **le fork** (sinon la PR serait visible par toutes les équipes).
+- `pr create` : ouvre la PR de `docs/decisions` vers `main` → **PR #1**. À fusionner tôt, pour que toutes les branches partent d'un `main` qui contient le suivi.
