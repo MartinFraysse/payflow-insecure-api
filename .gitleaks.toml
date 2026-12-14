@@ -1,0 +1,10 @@
+title = "PayFlow - configuration Gitleaks"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Clé factice des tests unitaires : jamais valide, ignorée seulement dans tests/test_api.py"
+condition = "AND"
+paths = ['''^tests/test_api\.py$''']
+stopwords = ["PayFlowUnitTestMockKey"]
