@@ -13,7 +13,7 @@
 |---|---|---|---|
 | 0. Mise en place | `main` | A | ✅ |
 | 1. Purge de l'historique | `main` (directement) | A | ✅ |
-| 2. C1 Secrets | `fix/c1-secrets-management` | A | ⬜ |
+| 2. C1 Secrets | `fix/c1-secrets-management` | A | ✅ |
 | 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ⬜ |
 | 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
 | 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ⬜ |
@@ -35,7 +35,8 @@ Sections de `DECISIONS.md` : §1 Secrets (A) · §2 Faux positif SAST (A) · §3
 | Trivy | SCA (dépendances) et scan d'image Docker, contre une base de CVE | C3, C4 | — | ⬜ |
 | Docker | Construire et inspecter l'image | C4 | — | ⬜ |
 | Checkov | Analyse statique de l'IaC (Terraform, Kubernetes) | C5 | — | ⬜ |
-| pytest | Tests unitaires : doivent rester verts après chaque correction | Tous | — | ⬜ |
+| pytest | Tests unitaires : doivent rester verts après chaque correction | Tous | 8.0.0 (dans `.venv`) | ✅ |
+| Python + uv | Python 3.12 (même version que la CI), installé avec `uv` dans un environnement virtuel `.venv/` (ignoré par Git) | Tous | 3.12.16 | ✅ |
 
 ---
 
@@ -253,12 +254,114 @@ git branch -u origin/main main
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 2.1 | `app/config.py` : secrets en `os.getenv` | ⬜ | — |
-| 2.2 | `.gitleaks.toml` : allowlist limitée à la clé factice de `tests/test_api.py` | ⬜ | §1 |
-| 2.3 | Workflow `gitleaks.yml` (`fetch-depth: 0`) | ⬜ | — |
-| 2.4 | Workflow `trufflehog.yml` (`--only-verified --fail`) | ⬜ | — |
-| 2.5 | `pytest` vert en local | ⬜ | — |
-| 2.6 | PR, relecture par B, fusion | ⬜ | — |
+| 2.1 | `app/config.py` : secrets en `os.getenv` | ✅ | — |
+| 2.2 | `.gitleaks.toml` : allowlist limitée à la clé factice de `tests/test_api.py` | ✅ | §1 |
+| 2.3 | Workflow `gitleaks.yml` (`fetch-depth: 0`) | ✅ | — |
+| 2.4 | Workflow `trufflehog.yml` (`--only-verified --fail`) | ✅ | — |
+| 2.5 | `pytest` vert en local + 3 workflows verts sur GitHub | ✅ | — |
+| 2.6 | PR, relecture par B, fusion | ✅ | — |
+
+**2.1 Secrets en variables d'environnement**
+
+- **Pourquoi :** un secret écrit dans le code est copié dans chaque clone, fork, image et sauvegarde ; il reste dans l'historique ; le changer oblige à modifier le code ; c'est la même valeur en dev et en prod. On sépare donc le code de la configuration (*Twelve-Factor App*) : le code dit « j'ai besoin de `JWT_SIGNING_KEY` », et la plateforme fournit la valeur au démarrage.
+- `os.getenv("NOM")` lit la variable d'environnement `NOM`, et renvoie `None` si elle n'existe pas.
+- **Pas de valeur par défaut** : elle serait un secret écrit dans le code.
+- **Pas de plantage si la variable manque** : aucun code n'utilise encore ces secrets, et un plantage à l'import casserait `pytest` en CI (règle d'or : `tests.yml` vert). En production, on préférerait refuser de démarrer sans clé.
+
+```bash
+grep -nE "(_KEY|_SECRET)\s*=" app/config.py
+```
+- Vérifie qu'il ne reste aucune valeur en dur. Résultat : 2 lignes, toutes les deux en `os.getenv(...)`.
+
+```bash
+PAYFLOW_DB_PATH=/tmp/payflow_test.db pytest -v
+```
+- `NOM=valeur commande` définit la variable **pour cette commande seulement**. Résultat : **6 passed**.
+
+Commit `6451d7b` : `fix(secrets): lecture des secrets dans les variables d'environnement`.
+
+**2.2 Allowlist Gitleaks (`.gitleaks.toml`)**
+
+- **Pourquoi :** après la purge, Gitleaks signale encore la fausse clé `sk_test_…` de `tests/test_api.py` (forme d'une clé Stripe, mais factice : faux positif). Sans exception, `gitleaks.yml` resterait rouge en permanence, et une alerte permanente finit ignorée.
+- **Options écartées :** supprimer la clé (casse le test), désactiver la règle Stripe (plus aucune vraie clé Stripe détectée), ignorer tout le fichier (angle mort). **Choix : cette clé, dans ce fichier seulement.**
+
+| Ligne | Rôle |
+|---|---|
+| `[extend] useDefault = true` | Garde les règles par défaut et **ajoute** l'exception (sans elle, le fichier remplacerait toutes les règles) |
+| `[[allowlists]]` | Syntaxe actuelle (Gitleaks 8.30) de l'ancien `[allowlist]` |
+| `paths = ['''^tests/test_api\.py$''']` | Ce fichier exactement (`^` début, `$` fin, `\.` vrai point) |
+| `stopwords = ["PayFlowUnitTestMockKey"]` | Ignore un secret qui contient ce marqueur. Pas la clé entière : sinon Gitleaks la détecterait dans `.gitleaks.toml` lui-même |
+| `condition = "AND"` | Fichier **ET** marqueur. Par défaut `OR` : un seul suffirait, et tout le fichier deviendrait un angle mort |
+
+```bash
+gitleaks git -v --redact .
+```
+- Résultat : **8 commits, `no leaks found`** (avant : 1 fuite).
+
+```bash
+grep "TEST_WEBHOOK_SIGNATURE_KEY =" tests/test_api.py > autre.py && gitleaks dir --redact -v . ; rm autre.py
+```
+- Preuve que l'exception est **stricte** : même clé copiée dans `autre.py`, toujours détectée (`stripe-access-token`, `autre.py` l.1). `gitleaks dir` scanne les fichiers présents, même non committés.
+
+Commit `afd2456` : `fix(secrets): allowlist Gitleaks limitée à la clé factice des tests`.
+
+**2.3 Workflow `.github/workflows/gitleaks.yml`**
+
+- **Pourquoi :** lancer Gitleaks **automatiquement** à chaque push et à chaque PR (*Shift Left*). Un secret committé fait passer le workflow au rouge, avant d'arriver dans `main`.
+- **Choix : le binaire plutôt que `gitleaks/gitleaks-action`**, parce que sur un push l'action ne scanne que les nouveaux commits. Avec le binaire : tout l'historique à chaque fois, même version et même commande qu'en local.
+
+| Partie | Rôle |
+|---|---|
+| `push: ["**"]` / `pull_request: [main]` | Toutes les branches, et chaque PR vers `main` |
+| `workflow_dispatch` | Bouton « Run workflow » (démo à l'oral) |
+| `permissions: contents: read` | Lecture seule : moindre privilège |
+| **`fetch-depth: 0`** | Par défaut, `checkout` ne récupère que le dernier commit (`1`). `0` = tout l'historique : sinon un secret ajouté puis supprimé (le `.env`) passerait inaperçu |
+| `curl` + **`sha256sum -c`** | Télécharge Gitleaks 8.30.1 et vérifie son empreinte officielle : un binaire remplacé (attaque *supply chain*) arrête le workflow |
+| `gitleaks git --redact -v` | Même commande qu'en local, `.gitleaks.toml` lu automatiquement |
+| **`--exit-code 1`** | Une fuite → code 1 → workflow rouge : c'est ce qui **bloque** |
+
+```bash
+python -c "import yaml; yaml.safe_load(open('.github/workflows/gitleaks.yml')); print('YAML OK')"
+```
+- Vérifie que le YAML est valide (sensible à l'indentation) avant de pousser. Résultat : `YAML OK`.
+
+Commit `764fcbe` : `ci(secrets): workflow Gitleaks sur tout l'historique`.
+
+**2.4 Workflow `.github/workflows/trufflehog.yml`**
+
+- **Pourquoi un 2ᵉ scanner :** Gitleaks = « ça **ressemble** à un secret ? » (bloque tout, même faux) ; TruffleHog `--only-verified` = « ce secret **fonctionne** ? » (bloque seulement les secrets actifs = urgence à révoquer). Ils ne détectent pas les mêmes choses (`DATABASE_URL` vu seulement par TruffleHog).
+- **Piège de l'énoncé :** il demande `extra_args: --only-verified --fail`, mais l'action ajoute **déjà** `--fail` (`... --fail --no-update --github-actions ${ARGS}` dans son `action.yml`). Le répéter fait planter TruffleHog : `flag 'fail' cannot be repeated` (vérifié en local avec `trufflehog git file://. --only-verified --fail --fail`). On met donc seulement `--only-verified` : le `--fail` demandé est bien là, apporté par l'action.
+
+| Partie | Rôle |
+|---|---|
+| `actions/checkout@v4` | Télécharge **le dépôt** dans la machine vide de GitHub (≈ `git clone`). Première étape : le code avant le scanner |
+| `fetch-depth: 0` | Tout l'historique : l'action compare deux commits et doit trouver ceux qui sont entre les deux |
+| `trufflesecurity/trufflehog@main` | Action officielle : lance TruffleHog dans un conteneur Docker |
+| `version: "3.100.1"` | Fige la version (sinon `latest`, qui change) : mêmes résultats qu'en local |
+| `--only-verified` | Ne bloque que les secrets confirmés actifs |
+| `--fail` (par l'action) | Secret vérifié → code 183 → workflow rouge |
+
+Commits scannés : 1ᵉʳ push d'une branche = tout son historique ; push suivant = nouveaux commits ; PR = commits de la PR ; lancement manuel = tout l'historique.
+
+Commit `16755fb` : `ci(secrets): workflow TruffleHog sur les secrets vérifiés`.
+
+**2.5 Push et CI**
+
+```bash
+git push -u origin fix/c1-secrets-management
+gh run list --branch fix/c1-secrets-management
+```
+- Le push déclenche les 3 workflows de la branche. `gh run list` affiche leur statut (✓ vert, `*` en cours, X rouge).
+- **Résultat : 3/3 verts.** Gitleaks : `gitleaks.tar.gz: OK` (empreinte vérifiée), **11 commits, no leaks found**. TruffleHog : image `3.100.1`, **0 verified, 0 unverified** (premier push de la branche : tout l'historique scanné). pytest : vert.
+- `gh run view <id> --log` : lire le journal complet d'un workflow (preuve que le scan a vraiment tourné, pas seulement « vert »).
+
+**2.6 PR et fusion**
+
+```bash
+gh pr create --base main --title "..." --body "..."
+gh pr merge --merge
+```
+- **PR #2** fusionnée dans `main`. `--merge` garde les 4 commits de C1 tels quels dans l'historique (mon nom apparaît).
 
 ---
 
