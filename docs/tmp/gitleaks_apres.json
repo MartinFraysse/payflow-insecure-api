@@ -1,0 +1,23 @@
+[
+ {
+  "RuleID": "stripe-access-token",
+  "Description": "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.",
+  "StartLine": 10,
+  "EndLine": 10,
+  "StartColumn": 32,
+  "EndColumn": 90,
+  "Match": "REDACTED\"",
+  "Secret": "REDACTED",
+  "File": "tests/test_api.py",
+  "SymlinkFile": "",
+  "Commit": "d7529d39cfb7074c924230720d40c6070cd8434c",
+  "Link": "https://github.com/MartinFraysse/payflow-insecure-api/blob/d7529d39cfb7074c924230720d40c6070cd8434c/tests/test_api.py#L10",
+  "Entropy": 3.3110635,
+  "Author": "PayFlow DevOps Bot",
+  "Email": "devops@payflow.internal",
+  "Date": "2026-01-13T16:40:00Z",
+  "Message": "feat: add merchant transactions, diagnostics, webhook parser and unit tests",
+  "Tags": [],
+  "Fingerprint": "d7529d39cfb7074c924230720d40c6070cd8434c:tests/test_api.py:stripe-access-token:10"
+ }
+]

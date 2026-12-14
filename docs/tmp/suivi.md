@@ -1,0 +1,354 @@
+# Suivi du projet payflow (membre A)
+
+> Ce qu'on a fait, dans l'ordre, avec les commandes utiles et leur raison.
+> Pas de commandes d'installation ni de déplacement.
+> **Ne jamais écrire la valeur d'un secret ici**, même faux ou révoqué.
+>
+> **État :** ✅ Fait · 🔄 En cours · ⬜ À faire · ❌ Abandonné
+> **DECISIONS :** `§N` = à reporter dans la section N de `DECISIONS.md` · `—` = rien à reporter (utile pour l'oral seulement)
+
+## Vue d'ensemble
+
+| Section | Branche | Qui | État |
+|---|---|---|---|
+| 0. Mise en place | `main` | A | ✅ |
+| 1. Purge de l'historique | `main` (directement) | A | 🔄 |
+| 2. C1 Secrets | `fix/c1-secrets-management` | A | ⬜ |
+| 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ⬜ |
+| 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
+| 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ⬜ |
+| 6. C4 Docker | `fix/c4-docker-hardening` | B | ⬜ |
+| 7. C5 IaC | `fix/c5-iac-checkov` | B | ⬜ |
+| 8. C6 Priorisation | `feat/c6-triage-prioritization` | A | ⬜ |
+| 9. DECISIONS.md et rendu | `docs/decisions` | A + B | 🔄 |
+
+Sections de `DECISIONS.md` : §1 Secrets (A) · §2 Faux positif SAST (A) · §3 CVE transitive (B) · §4 Docker avant/après (B) · §5 Triage réel/mock (A).
+
+## Registre des outils
+
+| Outil | Rôle | Chantier | Version | Installé |
+|---|---|---|---|---|
+| Gitleaks | Détecte les secrets par motifs (regex + entropie), dans le code et tout l'historique Git | C1 | 8.30.1 | ✅ |
+| TruffleHog | Détecte les secrets **et teste s'ils sont actifs** (`Verified`) auprès du service | C1 | 3.100.1 | ✅ |
+| git-filter-repo | Réécrit tout l'historique Git (supprimer un fichier, remplacer du texte dans chaque commit) | C1 | 2.47.0 | ✅ |
+| Semgrep | SAST : analyse le code source à la recherche de failles (Source → Sink) | C2 | — | ⬜ |
+| Trivy | SCA (dépendances) et scan d'image Docker, contre une base de CVE | C3, C4 | — | ⬜ |
+| Docker | Construire et inspecter l'image | C4 | — | ⬜ |
+| Checkov | Analyse statique de l'IaC (Terraform, Kubernetes) | C5 | — | ⬜ |
+| pytest | Tests unitaires : doivent rester verts après chaque correction | Tous | — | ⬜ |
+
+---
+
+## 0. Mise en place (`main`)
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 0.1 | Cloner le fork | ✅ | — |
+| 0.2 | Créer une branche par chantier | ❌ | — |
+| 0.3 | Supprimer ces branches avant la purge | ✅ | — |
+
+**0.1** Fork `MartinFraysse/payflow-insecure-api`, 5 commits d'origine, **non purgés** : le `.env` ajouté au commit `2a17b1d` et supprimé au commit `936bd97` reste lisible dans l'historique.
+
+**0.2** Branches créées trop tôt, avant la purge : elles partaient d'un commit que la purge va remplacer.
+
+**0.3**
+```bash
+git branch -D fix/c1-secrets-management   # (idem pour les 7 autres)
+```
+- Supprime la branche locale, même non fusionnée (`-D`).
+- Pourquoi : aucune n'avait de commit ni n'était sur GitHub, donc rien de perdu. On les recrée après la purge (étape 1.7), à partir du nouveau `main`.
+
+---
+
+## 1. Purge de l'historique (sur `main`)
+
+> Faite par A seul, directement sur `main`, avant tout autre travail : elle réécrit tous les commits.
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 1.1 | Inventaire des secrets (code actif + historique) | ✅ | §1 |
+| 1.2 | Scan Gitleaks et TruffleHog **avant** purge | ✅ | §1 |
+| 1.3 | Purge avec `git-filter-repo` (dans un clone neuf) | ✅ | §1 |
+| 1.4 | Vérification : `.env` absent, scans **après** purge | ✅ | §1 |
+| 1.5 | Force-push de `main` sur GitHub | ✅ | — |
+| 1.6 | Prévenir B (« c'est poussé », il re-clone) | ✅ | — |
+| 1.7 | Préparer le dossier de travail (dossier purgé, suivi de `origin/main`) | 🔄 | — |
+
+**1.1 Inventaire, fait à la main avant les scanners** (pour savoir ce qu'ils doivent trouver)
+
+```bash
+git log --all --oneline -- .env
+```
+- Liste tous les commits, sur toutes les branches, qui ont touché `.env`.
+- Résultat : ajouté au commit `2a17b1d`, supprimé au commit `936bd97`. **Le `git rm` ne l'a pas effacé** : il est toujours lisible dans `2a17b1d`.
+
+- **Pourquoi chercher `.env` :** trois indices (l'énoncé, le message du commit `936bd97` « remove .env file », `.env` ajouté après coup au `.gitignore`). Sans indice, on lance d'abord les scanners, puis la commande suivante.
+
+```bash
+git log --all --diff-filter=D --name-only --oneline
+```
+- Liste tous les fichiers **supprimés** au fil de l'historique (`D` = *deleted*). On y cherche les noms sensibles (`.env`, `*.pem`, `id_rsa`, `credentials.json`…). Complète les scanners, qui ne sont pas exhaustifs.
+
+```bash
+git show 2a17b1d:.env
+```
+- Affiche le fichier tel qu'il était dans ce commit : la preuve que n'importe qui ayant cloné le dépôt peut le lire.
+
+```bash
+grep -rnE "(_KEY|_SECRET|TOKEN|PASSWORD)\s*=" app tests infra Dockerfile
+```
+- Cherche les affectations qui ressemblent à des secrets dans le code actif.
+
+| Où | Secret | Que faire |
+|---|---|---|
+| `.env` (historique seulement) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Purger |
+| `.env` (historique seulement) | `STRIPE_STAGING_SECRET` | Purger |
+| `.env` (historique seulement) | Clé Anthropic factice `sk-ant-api03-…` | Purger |
+| `.env` (historique seulement) | `DATABASE_URL` (mot de passe dans l'URL) | Purger |
+| `app/config.py` (actif + historique depuis `5ec73e6`) | `JWT_SIGNING_KEY`, `STRIPE_WEBHOOK_SECRET` | Purger de l'historique **et** passer en `os.getenv` (C1) |
+| `tests/test_api.py` | `TEST_WEBHOOK_SIGNATURE_KEY` (`sk_test_…`, factice) | **Garder** : faux positif, allowlist `.gitleaks.toml` (C1) |
+
+**À retenir pour l'oral :** dans la vraie vie, on **révoque d'abord**, on purge ensuite. La purge n'efface pas les copies déjà faites (clones, forks, caches GitHub) : seule la révocation rend le secret inutilisable. Ici les secrets sont factices, la révocation est donc fictive.
+
+**1.2 Scans avant purge**
+
+```bash
+gitleaks git -v --redact --report-path docs/tmp/gitleaks_avant.json .
+```
+- `git` : analyse chaque commit de l'historique (≠ `gitleaks dir`, qui ne lit que les fichiers actuels).
+- `-v` : détail de chaque fuite. `--redact` : masque les valeurs. `--report-path` : preuve « avant » gardée hors du dépôt.
+- **Résultat : 5 commits analysés, 5 fuites.**
+
+| Fichier | Secret | Règle Gitleaks | Commit |
+|---|---|---|---|
+| `app/config.py` l.8 | `JWT_SIGNING_KEY` | `generic-api-key` | `5ec73e6` |
+| `app/config.py` l.9 | `STRIPE_WEBHOOK_SECRET` | `generic-api-key` | `5ec73e6` |
+| `.env` l.4 | `STRIPE_STAGING_SECRET` | `stripe-access-token` | `2a17b1d` |
+| `.env` l.6 | Clé Anthropic factice | `anthropic-api-key` | `2a17b1d` |
+| `tests/test_api.py` l.10 | Clé de test factice | `stripe-access-token` | `5ec73e6` |
+
+**Ce que Gitleaks n'a pas vu (3 secrets de l'inventaire) :**
+- Les deux clés AWS : ce sont les clés d'exemple de la documentation AWS (elles finissent par `EXAMPLE`). Gitleaks les ignore volontairement pour éviter le bruit.
+- `DATABASE_URL` : aucune de ses règles ne vise un mot de passe dans une URL de base de données, et le nom de la variable ne contient ni `key`, ni `secret`, ni `token`.
+- **Leçon pour l'oral :** un scanner par motifs n'est pas exhaustif. On combine donc deux scanners avec un inventaire manuel, et la purge vise **tout** `.env`, pas seulement les lignes signalées.
+
+```bash
+trufflehog git file://.
+```
+- `git file://.` : analyse tout l'historique du dépôt local.
+- Sans `--only-verified` : affiche aussi les secrets non confirmés (voulu ici, nos secrets sont faux).
+- (Le paquet AUR ajoute déjà `--no-update` tout seul : le répéter donne une erreur.)
+- **Résultat : 0 verified, 2 unverified.**
+
+| Fichier | Secret | Détecteur | Statut |
+|---|---|---|---|
+| `.env` l.6 | Clé Anthropic factice | Anthropic | `unverified` : l'API Anthropic refuse la clé |
+| `.env` l.7 | `DATABASE_URL` (utilisateur + mot de passe) | Postgres | `unverified` : `i/o timeout`, l'IP `10.0.12.45` est privée et injoignable |
+
+**Lecture croisée des deux scanners :**
+- TruffleHog trouve `DATABASE_URL`, que Gitleaks avait raté (il a un détecteur Postgres).
+- Il ne signale pas les secrets de `config.py` : il n'a pas de règle générique, il lui faut un format de service connu.
+- Ni l'un ni l'autre ne signale les clés AWS : ce sont les clés d'exemple publiques de la documentation AWS.
+- `unverified` ne veut pas dire « sans danger » : le timeout Postgres montre seulement que la base n'était pas joignable **depuis ma machine**. Depuis le réseau interne, ce mot de passe marcherait peut-être.
+
+**1.3 Purge**
+
+Trois cas de secrets, trois traitements :
+
+| Cas | Fichier | Traitement |
+|---|---|---|
+| Fichier inutile | `.env` (AWS, Stripe, Anthropic, `DATABASE_URL`) | Supprimé de tous les commits |
+| Fichier nécessaire | `app/config.py` (`JWT_SIGNING_KEY`, `STRIPE_WEBHOOK_SECRET`) | Fichier gardé, **valeurs** remplacées par `***REMOVED***` dans tous les commits |
+| Faux positif | `tests/test_api.py` (clé de test factice) | Rien : allowlist `.gitleaks.toml` en C1 |
+
+```bash
+git clone https://github.com/MartinFraysse/payflow-insecure-api ../payflow-purge
+```
+- Copie neuve depuis GitHub, avec tout l'historique. `filter-repo` refuse de réécrire un dépôt déjà manipulé (protection contre la perte de travail local) ; l'ancien dossier reste intact en secours.
+
+```bash
+grep -oE '(pf_live_sec|whsec)_[A-Za-z0-9]+' ../payflow-purge/app/config.py > ../tmp/secrets_a_purger.txt
+```
+- Extrait les 2 valeurs secrètes de `config.py` (`-o` : seulement le texte trouvé, `-E` : regex étendue) dans un fichier **hors du dépôt**. C'est la liste des textes à effacer pour `filter-repo`. Copie exacte : pas de risque de faute de frappe.
+- **Fichier gardé volontairement** pour le montrer au prof si besoin : acceptable parce que les secrets sont factices et que le fichier est **hors du dépôt**. Avec de vrais secrets, on le supprimerait juste après la purge.
+
+```bash
+git filter-repo --invert-paths --path .env --replace-text ../tmp/secrets_a_purger.txt
+```
+- `--path .env --invert-paths` : garde tout **sauf** `.env`, dans chaque commit.
+- `--replace-text` : remplace chaque texte de la liste par `***REMOVED***`, dans chaque commit.
+- Retire le remote `origin` exprès, pour éviter de pousser par erreur un historique réécrit.
+- **Résultat : 5 commits → 4.**
+
+| Avant | Après | Pourquoi |
+|---|---|---|
+| `5320735` scaffold | `5320735` | Inchangé : antérieur à `.env`, même contenu donc même identifiant |
+| `2a17b1d` ajout de `.env` | **disparu** | Ne contenait que `.env` : devenu vide, donc supprimé |
+| `936bd97` suppression de `.env` | `3b134a8` | Garde sa modification de `.gitignore` |
+| `5ec73e6` transactions + tests | `d7529d3` | Secrets de `config.py` remplacés |
+| `0f2413f` Dockerfile, IaC | `02fc26a` | Nouveau parent, donc nouvel identifiant |
+
+- **Pourquoi tous les identifiants changent :** l'identifiant d'un commit est un hash de son contenu **et** de son parent. Modifier un commit change son hash, donc celui de tous les commits qui suivent.
+- **Pourquoi `git rm` ne suffisait pas :** il ajoute un commit sans le fichier, mais les anciens commits le contiennent toujours (`git show 2a17b1d:.env` l'affichait).
+
+**1.4 Vérifications après purge** (dans `payflow-purge/`, **avant** de pousser)
+
+```bash
+git log --all --oneline -- .env
+```
+- Liste les commits qui ont touché `.env`. **Résultat : aucun.**
+
+```bash
+gitleaks git -v --redact --report-path docs/tmp/gitleaks_apres.json .
+```
+- **Résultat : 4 commits, 1 fuite** : la clé de test factice de `tests/test_api.py` (`stripe-access-token`), traitée en C1 par l'allowlist.
+
+```bash
+trufflehog git file://.
+```
+- **Résultat : 0 verified, 0 unverified.**
+
+| Scanner | Avant purge | Après purge |
+|---|---|---|
+| Gitleaks | 5 fuites (5 commits) | 1 fuite, le faux positif (4 commits) |
+| TruffleHog | 0 verified, 2 unverified | 0 verified, 0 unverified |
+
+**1.5 Force-push**
+
+```bash
+git remote add origin https://github.com/MartinFraysse/payflow-insecure-api
+```
+- Remet le lien vers GitHub, retiré exprès par `filter-repo`.
+
+```bash
+git ls-remote origin main
+```
+- Demande à GitHub l'identifiant complet de `main`, sans rien télécharger. Résultat : `0f2413f3bf56…`, donc personne n'a poussé entre-temps.
+
+```bash
+git push --force-with-lease=main:0f2413f3bf56eef0359a6a1c1d68d2db362a604f origin main
+```
+- **Forcer :** notre historique **remplace** l'ancien au lieu de le prolonger. Un push normal serait refusé.
+- **`--force-with-lease`** : remplace `main` seulement s'il pointe encore sur ce commit. Si B avait poussé, échec au lieu d'écraser son travail (≠ `--force`, qui écrase sans vérifier).
+- Identifiant **complet** obligatoire : l'abrégé `0f2413f` donne `cannot parse expected object name`, car Git cherche à le compléter dans le dépôt local, où ce commit n'existe plus.
+- **Résultat :** `+ 0f2413f...02fc26a main -> main (forced update)`. GitHub pointe maintenant sur l'historique purgé.
+
+**Limite de la purge (oral) :** GitHub peut garder les anciens commits en cache, accessibles par leur identifiant. Les clones et forks faits avant contiennent toujours les secrets. **D'où : révoquer d'abord, purger ensuite.**
+
+**1.6** B prévenu : il re-clone le dépôt et ne réutilise pas son ancienne copie, qui contient l'ancien historique.
+
+---
+
+## 2. C1 Secrets : `fix/c1-secrets-management`
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 2.1 | `app/config.py` : secrets en `os.getenv` | ⬜ | — |
+| 2.2 | `.gitleaks.toml` : allowlist limitée à la clé factice de `tests/test_api.py` | ⬜ | §1 |
+| 2.3 | Workflow `gitleaks.yml` (`fetch-depth: 0`) | ⬜ | — |
+| 2.4 | Workflow `trufflehog.yml` (`--only-verified --fail`) | ⬜ | — |
+| 2.5 | `pytest` vert en local | ⬜ | — |
+| 2.6 | PR, relecture par B, fusion | ⬜ | — |
+
+---
+
+## 3. Preuve TruffleHog live : `test/c1-live-secret-proof`
+
+> Branche jetable : la PR est fermée sans être fusionnée.
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 3.1 | Créer un secret temporaire sans privilège (ex. webhook Discord) | ⬜ | §1 |
+| 3.2 | Détection en `Verified` par TruffleHog (capture + heure) | ⬜ | §1 |
+| 3.3 | Révocation immédiate (heure) | ⬜ | §1 |
+| 3.4 | Nouveau scan : retour à `0 verified` | ⬜ | §1 |
+| 3.5 | Fermer la PR sans fusion, supprimer la branche | ⬜ | — |
+
+---
+
+## 4. C2 SAST : `fix/c2-sast-semgrep`
+
+> À rebaser sur `main` après la fusion de C3, avant de modifier `app/main.py`.
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 4.1 | Rebase sur `main` après la fusion de C3 | ⬜ | — |
+| 4.2 | Scan Semgrep initial (alertes + ID des règles) | ⬜ | §2 |
+| 4.3 | Corriger l'injection SQL | ⬜ | — |
+| 4.4 | Corriger l'injection de commande | ⬜ | — |
+| 4.5 | Corriger la désérialisation YAML | ⬜ | — |
+| 4.6 | Faux positif : `# nosemgrep` justifié | ⬜ | §2 |
+| 4.7 | Workflow `semgrep.yml` (SARIF + `--error`) | ⬜ | — |
+| 4.8 | `pytest` vert en local | ⬜ | — |
+| 4.9 | PR, relecture par B, fusion | ⬜ | — |
+
+---
+
+## 5. C3 Dépendances : `fix/c3-sca-dependencies` (B)
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 5.1 | Scan Trivy initial + export `triage/trivy_initial_report.json` | ⬜ | §3, §5 |
+| 5.2 | Mise à jour de `requirements.txt` (directes + transitives) | ⬜ | §3 |
+| 5.3 | `.trivyignore` si une CVE non atteignable persiste | ⬜ | §3 |
+| 5.4 | Analyse directe / transitive + reachability | ⬜ | §3 |
+| 5.5 | Workflow `trivy-fs.yml` | ⬜ | — |
+| 5.6 | PR, relecture par A, fusion | ⬜ | — |
+
+---
+
+## 6. C4 Docker : `fix/c4-docker-hardening` (B)
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 6.1 | Mesure de l'image d'origine (taille, UID, outils, CVE) | ⬜ | §4 |
+| 6.2 | `Dockerfile` multi-stage, distroless, non-root | ⬜ | §4 |
+| 6.3 | `.dockerignore` | ⬜ | — |
+| 6.4 | Mesure de l'image durcie | ⬜ | §4 |
+| 6.5 | Workflow `trivy-image.yml` | ⬜ | — |
+| 6.6 | PR, relecture par A, fusion | ⬜ | — |
+
+---
+
+## 7. C5 IaC : `fix/c5-iac-checkov` (B)
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 7.1 | Scan Checkov initial de `infra/` | ⬜ | — |
+| 7.2 | Corriger `infra/main.tf` (bucket, pare-feu, Cloud SQL) | ⬜ | — |
+| 7.3 | Corriger `infra/k8s-deployment.yaml` | ⬜ | — |
+| 7.4 | Exceptions en `# checkov:skip=...` justifiées | ⬜ | — |
+| 7.5 | Workflow `checkov.yml` (`soft_fail: false`) | ⬜ | — |
+| 7.6 | PR, relecture par A, fusion | ⬜ | — |
+
+---
+
+## 8. C6 Priorisation : `feat/c6-triage-prioritization`
+
+> Commence une fois l'export Trivy de B (étape 5.1) fusionné dans `main`.
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 8.1 | Compléter les `# TODO` de `triage/prioritize.py` | ⬜ | — |
+| 8.2 | Lancer sur le jeu mock (`vuln_export.json`) | ⬜ | §5 |
+| 8.3 | Lancer sur le scan Trivy réel | ⬜ | §5 |
+| 8.4 | Générer `triage/report_p0_p4.md` (mock, réel, comparatif) | ⬜ | §5 |
+| 8.5 | PR, relecture par B, fusion | ⬜ | — |
+
+---
+
+## 9. DECISIONS.md et rendu : `docs/decisions`
+
+| # | Étape | État | DECISIONS |
+|---|---|---|---|
+| 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | 🔄 | — |
+| 9.1 | Rédiger les sections 1, 2, 5 (A) | ⬜ | §1, §2, §5 |
+| 9.2 | Rédiger les sections 3, 4 (B) | ⬜ | §3, §4 |
+| 9.3 | Relecture : une page maximum | ⬜ | — |
+| 9.4 | Vérifier les 7 workflows verts et l'onglet Security | ⬜ | — |
+| 9.5 | Vérifier les deux noms dans l'historique Git | ⬜ | — |
+| 9.6 | 30 min d'échange A ↔ B sur tout le dépôt | ⬜ | — |
+
+**9.0** Le suivi et les deux rapports Gitleaks (valeurs masquées par `--redact`) sont versionnés dans `docs/tmp/`.
+- **Laissés hors du dépôt :** `secrets_a_purger.txt` (secrets en clair : le committer annulerait la purge) et les PDF de cours (supports de l'intervenant, dépôt public).
+- `git add` fichier par fichier plutôt que `git add docs/`, pour ne rien embarquer par erreur. Après le commit, Gitleaks doit toujours trouver **1** fuite (la clé de test).
