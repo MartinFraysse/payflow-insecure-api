@@ -14,7 +14,7 @@
 | 0. Mise en place | `main` | A | ✅ |
 | 1. Purge de l'historique | `main` (directement) | A | ✅ |
 | 2. C1 Secrets | `fix/c1-secrets-management` | A | ✅ |
-| 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ⬜ |
+| 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ✅ |
 | 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
 | 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ⬜ |
 | 6. C4 Docker | `fix/c4-docker-hardening` | B | ⬜ |
@@ -371,11 +371,52 @@ gh pr merge --merge
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 3.1 | Créer un secret temporaire sans privilège (ex. webhook Discord) | ⬜ | §1 |
-| 3.2 | Détection en `Verified` par TruffleHog (capture + heure) | ⬜ | §1 |
-| 3.3 | Révocation immédiate (heure) | ⬜ | §1 |
-| 3.4 | Nouveau scan : retour à `0 verified` | ⬜ | §1 |
-| 3.5 | Fermer la PR sans fusion, supprimer la branche | ⬜ | — |
+| 3.1 | Créer un secret temporaire sans privilège (PAT GitHub, après échec Discord) | ✅ | §1 |
+| 3.2 | Détection en `Verified` par TruffleHog (capture + heure) | ✅ | §1 |
+| 3.3 | Révocation immédiate (heure) | ✅ | §1 |
+| 3.4 | Nouveau scan : retour à `0 verified` | ✅ | §1 |
+| 3.5 | Nettoyage : commit de test retiré (`git reset --hard main`), jamais poussé | ✅ | — |
+
+**3.1 Choix du secret**
+- **Essai 1 : webhook Discord** (recommandé par l'énoncé). ~10 webhooks créés : **jamais détectés**, ni `verified` ni `unverified`.
+- **Cause** (code source du détecteur TruffleHog `discordwebhook`) : le motif n'accepte que `[0-9a-zA-Z-]{68}` dans le token, alors que les tokens Discord actuels contiennent des `_`. → **Même TruffleHog n'est pas exhaustif.** Tous les webhooks créés ont été supprimés.
+- **Essai 2 : PAT GitHub fine-grained sans permission** (prévu par l'énoncé). Il ne donne accès à rien, sauf à confirmer qu'il existe. Testé **en local uniquement** : la *Push Protection* de GitHub bloquerait le push du token (autre couche de défense).
+- Mis dans `live_secret_proof.txt`, committé **en local** (`bdea7b7`), jamais poussé.
+
+**3.2 Détection**
+
+```bash
+trufflehog git file://. --only-verified --json | sed -E 's/(ghp|github_pat)_[A-Za-z0-9_]+/\1_MASQUE/g' > docs/tmp/preuve_live_1_verified.json
+```
+- `--json` : un résultat par ligne (détecteur, `Verified`, commit, fichier, heure, compte). `sed` masque le token **avant** l'écriture : le vrai token n'est jamais enregistré. (Premier essai : `sed` ne visait que `ghp_`, or le token était `github_pat_` → resté en clair, refait aussitôt.)
+- **Résultat (23:49) : `verified_secrets: 1`**, détecteur `Github`, `Verified: true`, fichier `live_secret_proof.txt`, commit `bdea7b7`.
+
+```bash
+grep -cE '(ghp|github_pat)_[A-Za-z0-9_]{20,}' docs/tmp/preuve_live_1_verified.json
+```
+- Vérifie qu'aucun token réel ne reste dans la preuve. Résultat : `0`.
+- Capture : `docs/tmp/preuve_live_verified.png` (scan de **23:50:26**, `✅ Found verified result`, token et email masqués).
+
+**3.3 Révocation**
+- Token supprimé sur GitHub (Settings → Developer settings → Fine-grained tokens → Delete), **entre 23:50:27 et 23:51:26**, environ 1 min après la détection.
+- Capture : `docs/tmp/preuve_live_revocation.png` (« No fine-grained tokens created »).
+
+**3.4 Retour à 0**
+
+```bash
+trufflehog git file://. --only-verified --json 2> docs/tmp/preuve_live_2_apres_revocation.log
+grep -o '"verified_secrets":[0-9]*' docs/tmp/preuve_live_2_apres_revocation.log
+```
+- Même scan, avec le commit `bdea7b7` toujours présent. Le résumé est écrit sur la sortie d'erreur, d'où `2>`. **Résultat (23:51:26) : `"verified_secrets":0`.** Le secret est encore dans l'historique local, mais il est mort : c'est la **révocation** qui le neutralise.
+
+**3.5 Nettoyage**
+
+```bash
+git reset --hard main
+```
+- Ramène la branche sur `main` et supprime le commit de test (jamais poussé). Les fichiers de preuve, non suivis par Git, restent en place. ⚠️ `--hard` efface aussi les modifications non committées des fichiers suivis (ici le suivi, réécrit ensuite).
+
+**Preuves versionnées** : les 4 fichiers `docs/tmp/preuve_live_*` (token masqué, vérifiés avec `gitleaks dir --redact -v docs/tmp` → `no leaks found`) sont committés sur la branche dédiée → **PR #4** fusionnée, CI verte.
 
 ---
 
@@ -455,7 +496,7 @@ gh pr merge --merge
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
 | 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | ✅ | — |
-| 9.1 | Rédiger les sections 1, 2, 5 (A) | ⬜ | §1, §2, §5 |
+| 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅) | §1, §2, §5 |
 | 9.2 | Rédiger les sections 3, 4 (B) | ⬜ | §3, §4 |
 | 9.3 | Relecture : une page maximum | ⬜ | — |
 | 9.4 | Vérifier les 7 workflows verts et l'onglet Security | ⬜ | — |
@@ -477,3 +518,5 @@ gh pr create --base main --title "..." --body "..."
 ```
 - `set-default` : notre dépôt est un fork, et `gh` ne savait pas s'il devait ouvrir la PR sur le fork ou sur le dépôt du prof. On choisit **le fork** (sinon la PR serait visible par toutes les équipes).
 - `pr create` : ouvre la PR de `docs/decisions` vers `main` → **PR #1**. À fusionner tôt, pour que toutes les branches partent d'un `main` qui contient le suivi.
+
+**9.1 `DECISIONS.md` §1 (secrets)** rédigé : secrets trouvés, correction (purge **puis** `os.getenv`, dans l'ordre réel), preuve live, allowlist, CI. Titres du modèle du prof gardés en anglais, contenu en français. Contrainte de l'énoncé : **1 page maximum pour les 5 sections**.
