@@ -1,0 +1,38 @@
+name: DevSecOps - Semgrep SAST
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write # SARIF upload to Security > Code scanning
+
+jobs:
+  semgrep:
+    name: Semgrep SAST Quality Gate
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8 # v1.188.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Semgrep scan (SARIF + gate)
+        run: >
+          semgrep scan
+          --config p/default --config p/python
+          --metrics off
+          --error
+          --sarif --output semgrep.sarif
+          app/
+
+      - name: Upload SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
