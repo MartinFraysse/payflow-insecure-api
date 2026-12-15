@@ -1,3 +1,4 @@
+import re
 import hashlib
 import subprocess
 import yaml
@@ -10,6 +11,7 @@ from app.database import get_connection, init_db
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
 init_db()
 
+HOSTNAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 
 class WebhookConfigPayload(BaseModel):
     config_yaml: str
@@ -36,9 +38,11 @@ def list_merchant_transactions(merchant_id: str):
 
 @app.get("/diagnostics/check-host")
 def check_partner_host(host: str):
-    # Executes shell command directly with unsanitized query parameter (Command Injection)
-    cmd = f"echo Host check queued for {host}"
-    output = subprocess.check_output(cmd, shell=True, text=True)
+     # Allowlist: letters, digits, dots and hyphens only; must not start with "-" (option injection)
+    if not HOSTNAME_PATTERN.fullmatch(host):
+        raise HTTPException(status_code=400, detail="Invalid host")
+    # No shell: arguments are passed as a list, so ; | && $( ) are never interpreted
+    output = subprocess.check_output(["echo", "Host check queued for", host], text=True)
     return {"host": host, "status": "checked", "detail": output.strip()}
 
 
