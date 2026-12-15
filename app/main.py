@@ -1,4 +1,5 @@
 import hashlib
+import re
 import subprocess
 import yaml
 from fastapi import FastAPI, HTTPException
@@ -9,6 +10,8 @@ from app.database import get_connection, init_db
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
 init_db()
+
+HOSTNAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 
 
 class WebhookConfigPayload(BaseModel):
@@ -24,9 +27,10 @@ def health_check():
 def list_merchant_transactions(merchant_id: str):
     conn = get_connection()
     cursor = conn.cursor()
-    # Direct string interpolation of user input into SQL query (SQL Injection)
+    # Parameterized query: merchant_id is sent as data, never interpreted as SQL
     cursor.execute(
-        f"SELECT id, merchant_id, amount, currency, status FROM transactions WHERE merchant_id = '{merchant_id}'"
+        "SELECT id, merchant_id, amount, currency, status FROM transactions WHERE merchant_id = ?",
+        (merchant_id,),
     )
     rows = [dict(row) for row in cursor.fetchall()]
     conn.close()
@@ -35,16 +39,21 @@ def list_merchant_transactions(merchant_id: str):
 
 @app.get("/diagnostics/check-host")
 def check_partner_host(host: str):
-    # Executes shell command directly with unsanitized query parameter (Command Injection)
-    cmd = f"echo Host check queued for {host}"
-    output = subprocess.check_output(cmd, shell=True, text=True)
+    # Allowlist: letters, digits, dots and hyphens only; must not start with "-" (option injection)
+    if not HOSTNAME_PATTERN.fullmatch(host):
+        raise HTTPException(status_code=400, detail="Invalid host")
+    # No shell: arguments are passed as a list, so ; | && $( ) are never interpreted
+    output = subprocess.check_output(["echo", "Host check queued for", host], text=True)
     return {"host": host, "status": "checked", "detail": output.strip()}
 
 
 @app.post("/webhooks/parse-config")
 def parse_webhook_config(payload: WebhookConfigPayload):
-    # Unsafe YAML deserialization using full Loader
-    parsed = yaml.load(payload.config_yaml, Loader=yaml.Loader)
+    # safe_load only builds plain types (str, int, list, dict): no Python object, no code execution
+    try:
+        parsed = yaml.safe_load(payload.config_yaml)
+    except yaml.YAMLError:
+        raise HTTPException(status_code=400, detail="Invalid YAML")
     if not isinstance(parsed, dict):
         raise HTTPException(status_code=400, detail="Invalid YAML mapping")
     return {"status": "parsed", "config": parsed}
@@ -69,5 +78,6 @@ def get_invoice_cache_etag(invoice_id: str):
         raise HTTPException(status_code=404, detail="Invoice not found")
 
     raw_cache_key = f"{row['invoice_id']}:{row['amount']}:{row['currency']}"
-    etag = hashlib.md5(raw_cache_key.encode("utf-8")).hexdigest()
+    # Not a security use: public HTTP cache ETag (CDN contract = 32-char MD5 hex), see DECISIONS.md §2
+    etag = hashlib.md5(raw_cache_key.encode("utf-8")).hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5
     return {"invoice_id": invoice_id, "etag": etag}
