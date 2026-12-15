@@ -1,0 +1,62 @@
+name: DevSecOps - Trivy SCA (filesystem)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write # SARIF upload to Security > Code scanning
+
+jobs:
+  trivy-fs:
+    name: Trivy SCA Quality Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Quality Gate: fails on fixable HIGH/CRITICAL
+      - name: Trivy FS scan (SARIF + gate)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln" # dependencies only (secrets are covered by Gitleaks/TruffleHog)
+          format: "sarif"
+          output: "trivy-fs-results.sarif"
+          severity: "HIGH,CRITICAL"
+          ignore-unfixed: true
+          exit-code: "1"
+
+      # Full JSON export (all severities) for the C6 triage engine
+      - name: Trivy FS scan (JSON export for triage)
+        if: always()
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln"
+          format: "json"
+          output: "trivy-fs-report.json"
+          exit-code: "0"
+
+      - name: Upload SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: "trivy-fs-results.sarif"
+          category: "trivy-fs"
+
+      - name: Upload reports as artifact (for C6)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-fs-reports
+          path: |
+            trivy-fs-results.sarif
+            trivy-fs-report.json
+          retention-days: 14
