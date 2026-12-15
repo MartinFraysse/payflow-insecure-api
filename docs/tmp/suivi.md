@@ -16,9 +16,9 @@
 | 2. C1 Secrets | `fix/c1-secrets-management` | A | ✅ |
 | 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ✅ |
 | 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
-| 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ⬜ |
-| 6. C4 Docker | `fix/c4-docker-hardening` | B | ⬜ |
-| 7. C5 IaC | `fix/c5-iac-checkov` | B | ⬜ |
+| 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ✅ |
+| 6. C4 Docker | `fix/c4-docker-hardening` | B | ✅ |
+| 7. C5 IaC | `fix/c5-iac-checkov` | B | 🔄 |
 | 8. C6 Priorisation | `feat/c6-triage-prioritization` | A | ⬜ |
 | 9. DECISIONS.md et rendu | `docs/decisions` | A + B | 🔄 |
 
@@ -442,12 +442,47 @@ git reset --hard main
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 5.1 | Scan Trivy initial + export `triage/trivy_initial_report.json` | ⬜ | §3, §5 |
-| 5.2 | Mise à jour de `requirements.txt` (directes + transitives) | ⬜ | §3 |
-| 5.3 | `.trivyignore` si une CVE non atteignable persiste | ⬜ | §3 |
-| 5.4 | Analyse directe / transitive + reachability | ⬜ | §3 |
-| 5.5 | Workflow `trivy-fs.yml` | ⬜ | — |
-| 5.6 | PR, relecture par A, fusion | ⬜ | — |
+| 5.1 | Scan Trivy initial + export `triage/trivy_initial_report.json` | ✅ | §3, §5 |
+| 5.2 | Mise à jour de `requirements.txt` (directes + transitives) | ✅ | §3 |
+| 5.3 | `.trivyignore` si une CVE non atteignable persiste | ❌ | — |
+| 5.4 | Analyse directe / transitive + reachability | ✅ | §3 |
+| 5.5 | Workflow `trivy-fs.yml` | ✅ | — |
+| 5.6 | PR #6, relecture par A, fusion | ✅ | — |
+
+**5.1 Export initial, avant toute correction**
+
+```bash
+docker run --rm -v ${PWD}:/src -v trivy-cache:/root/.cache/ aquasec/trivy:latest fs --scanners vuln --format json --output /src/triage/trivy_initial_report.json /src
+```
+- Trivy dans un conteneur, sans installation. `--scanners vuln` : dépendances seulement (les secrets relèvent de Gitleaks/TruffleHog).
+- Résultat : **28 CVE** dans `requirements.txt` (12 HIGH, 13 MEDIUM, 3 LOW, 0 CRITICAL), toutes corrigeables.
+- **Pourquoi d'abord :** après la mise à jour, ces failles disparaissent ; C6 a besoin de l'état initial. Commit séparé `cca90a7` pour le prouver dans l'historique.
+
+**5.2 Mise à jour des dépendances**
+
+| Paquet | Avant | Après |
+|---|---|---|
+| `fastapi` | 0.109.0 | 0.168.0 |
+| `starlette` (transitive) | 0.35.1 | 1.10.0 (épinglée) |
+| `uvicorn` | 0.27.0 | 0.56.0 |
+| `jinja2` | 3.1.2 | 3.1.6 |
+| `requests` | 2.31.0 | 2.34.2 |
+| `urllib3` | 1.26.16 | 2.8.0 |
+| `PyYAML` | 6.0.1 | 6.0.4 |
+| `python-multipart` | 0.0.6 | 0.0.34 |
+| `httpx` | 0.26.0 | 0.29.0 |
+| `pytest` | 8.0.0 | 9.2.0 |
+
+```bash
+docker run --rm -v ${PWD}:/app -w /app python:3.12-slim sh -c "pip install -q -r requirements.txt && pytest -q"
+```
+- Tests dans Python 3.12, la version de la CI. Résultat : **6 passed**. Nouveau scan Trivy : **0 CVE**.
+
+**5.3** Pas de `.trivyignore` : aucune CVE ne reste après la mise à jour.
+
+**5.4 Reachability** : détail dans `DECISIONS.md` §3 (starlette CVE-2024-47874 non atteignable : aucun endpoint formulaire ; `requests` jamais importé).
+
+**5.5 `trivy-fs.yml`** : un scan bloquant (SARIF, HIGH/CRITICAL corrigeables) et un export JSON complet en artifact pour C6. Actions fixées par hash (proposition de A, commit `f6df5c5`).
 
 ---
 
@@ -455,12 +490,45 @@ git reset --hard main
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 6.1 | Mesure de l'image d'origine (taille, UID, outils, CVE) | ⬜ | §4 |
-| 6.2 | `Dockerfile` multi-stage, distroless, non-root | ⬜ | §4 |
-| 6.3 | `.dockerignore` | ⬜ | — |
-| 6.4 | Mesure de l'image durcie | ⬜ | §4 |
-| 6.5 | Workflow `trivy-image.yml` | ⬜ | — |
-| 6.6 | PR, relecture par A, fusion | ⬜ | — |
+| 6.1 | Mesure de l'image d'origine (taille, UID, outils, CVE) | ✅ | §4 |
+| 6.2 | `Dockerfile` multi-stage, distroless, non-root | ✅ | §4 |
+| 6.3 | `.dockerignore` | ✅ | — |
+| 6.4 | Mesure de l'image durcie | ✅ | §4 |
+| 6.5 | Workflow `trivy-image.yml` | ✅ | — |
+| 6.6 | PR #8, relecture par A, fusion | ✅ | — |
+
+**6.1 Image d'origine**
+
+```bash
+docker build -t payflow:avant .
+docker images payflow:avant
+docker run --rm --entrypoint whoami payflow:avant
+docker run --rm --entrypoint sh payflow:avant -c "which bash curl wget nc vim"
+docker run --rm -v //var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed payflow:avant
+```
+- Résultat : **1,8 Go**, `root`, `bash`/`curl`/`wget`/`nc`/`vim` présents, **183 CVE** (OS : 167 HIGH + 1 CRITICAL, Python : 15 HIGH).
+- La plupart des CVE OS viennent de `linux-libc-dev` (en-têtes du noyau, inutiles à l'exécution).
+- `trivy image` voit `starlette` (transitive), que `trivy fs` ne voyait pas : il analyse ce qui est réellement installé.
+
+**6.2 Dockerfile durci**
+- Stage `builder` (`python:3.13-slim-trixie`) : `pip install --target=/deps`. Stage final `gcr.io/distroless/python3-debian13:nonroot` : copie de `/deps` et `app/` seulement, `USER 65532:65532`.
+- **Pourquoi pas un venv :** ses liens pointent vers `/usr/local/bin/python3`, absent de Distroless.
+- **Pourquoi debian13 :** essai en debian12 (Python 3.11) → 48 HIGH sur des paquets non reconstruits ; debian13 → 0. Builder aligné en 3.13.
+- **UID numérique :** permet à Kubernetes de vérifier `runAsNonRoot`.
+
+**6.3 `.dockerignore`** : exclut `.git/`, `.env`, `tests/`, `infra/`, `triage/`, `docs/` ; complété par A (`**/.env`, `**/*.db`…).
+
+**6.4 Image durcie**
+
+```bash
+docker build -t payflow:apres .
+docker run --rm --entrypoint sh payflow:apres
+docker inspect --format "{{.Config.User}}" payflow:apres
+docker run -d --name pf -p 8080:8000 payflow:apres ; curl http://localhost:8080/health
+```
+- Résultat : **147 Mo**, UID **65532**, `exec: "sh": executable file not found`, `/health` répond, **0 CVE** HIGH/CRITICAL.
+
+**6.5 `trivy-image.yml`** : build + scan bloquant + SARIF ; smoke test ajouté par A (démarrage, UID ≠ 0, pas de shell).
 
 ---
 
@@ -468,12 +536,35 @@ git reset --hard main
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 7.1 | Scan Checkov initial de `infra/` | ⬜ | — |
-| 7.2 | Corriger `infra/main.tf` (bucket, pare-feu, Cloud SQL) | ⬜ | — |
-| 7.3 | Corriger `infra/k8s-deployment.yaml` | ⬜ | — |
-| 7.4 | Exceptions en `# checkov:skip=...` justifiées | ⬜ | — |
-| 7.5 | Workflow `checkov.yml` (`soft_fail: false`) | ⬜ | — |
-| 7.6 | PR, relecture par A, fusion | ⬜ | — |
+| 7.1 | Scan Checkov initial de `infra/` | ✅ | — |
+| 7.2 | Corriger `infra/main.tf` (bucket, pare-feu, Cloud SQL) | ✅ | — |
+| 7.3 | Corriger `infra/k8s-deployment.yaml` | ✅ | — |
+| 7.4 | Exceptions en `checkov:skip` justifiées | ✅ | — |
+| 7.5 | Workflow `checkov.yml` (`soft_fail: false`) | ✅ | — |
+| 7.6 | PR #7, relecture par A, fusion | 🔄 | — |
+
+**7.1 Scan initial**
+
+```bash
+docker run --rm -v ${PWD}/infra:/infra bridgecrew/checkov -d /infra --compact --quiet
+```
+- Résultat : **23 échecs Terraform, 19 Kubernetes**. Après correction : **0 et 0**, 1 exception chacun.
+
+**7.2 Terraform**
+- Bucket : binding `allUsers` supprimé, `public_access_prevention = "enforced"`, accès uniforme, versioning, logs vers un bucket dédié.
+- Pare-feu : SSH limité à Google IAP (`35.235.240.0/20`), port 5432 retiré, VPC dédié au lieu de `default`.
+- Cloud SQL : IP privée seulement, `ssl_mode = TRUSTED_CLIENT_CERTIFICATE_REQUIRED`, backups + PITR, `deletion_protection`, PostgreSQL 18, flags de journalisation (pgAudit, connexions, erreurs).
+
+**7.3 Kubernetes**
+- `privileged: false`, `runAsNonRoot` + UID 65532, `allowPrivilegeEscalation: false`, `capabilities.drop: ALL`, seccomp `RuntimeDefault`.
+- `readOnlyRootFilesystem: true` + `emptyDir` sur `/tmp` (la base SQLite y est écrite).
+- `requests`/`limits` CPU-RAM, probes sur `/health`, tag `1.0.0` au lieu de `:latest`, pas de token de service account, `NetworkPolicy`.
+
+**7.4 Exceptions**
+- `CKV_GCP_62` sur le bucket de logs : il ne peut pas se journaliser lui-même.
+- `CKV_K8S_43` (digest) : le digest n'existe qu'après le build et le scan, la CI l'injecte au déploiement.
+
+**7.5 `checkov.yml`** : Terraform + Kubernetes, `soft_fail: false`, SARIF, actions fixées par hash.
 
 ---
 
@@ -497,7 +588,7 @@ git reset --hard main
 |---|---|---|---|
 | 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | ✅ | — |
 | 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅) | §1, §2, §5 |
-| 9.2 | Rédiger les sections 3, 4 (B) | ⬜ | §3, §4 |
+| 9.2 | Rédiger les sections 3, 4 (B) | ✅ | §3, §4 |
 | 9.3 | Relecture : une page maximum | ⬜ | — |
 | 9.4 | Vérifier les 7 workflows verts et l'onglet Security | ⬜ | — |
 | 9.5 | Vérifier les deux noms dans l'historique Git | ⬜ | — |
