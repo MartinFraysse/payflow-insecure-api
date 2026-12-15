@@ -18,7 +18,7 @@
 | 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
 | 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ✅ |
 | 6. C4 Docker | `fix/c4-docker-hardening` | B | ✅ |
-| 7. C5 IaC | `fix/c5-iac-checkov` | B | 🔄 |
+| 7. C5 IaC | `fix/c5-iac-checkov` | B (relu par A) | ✅ |
 | 8. C6 Priorisation | `feat/c6-triage-prioritization` | A | ⬜ |
 | 9. DECISIONS.md et rendu | `docs/decisions` | A + B | 🔄 |
 
@@ -34,7 +34,8 @@ Sections de `DECISIONS.md` : §1 Secrets (A) · §2 Faux positif SAST (A) · §3
 | Semgrep | SAST : analyse le code source à la recherche de failles (Source → Sink) | C2 | — | ⬜ |
 | Trivy | SCA (dépendances) et scan d'image Docker, contre une base de CVE | C3, C4 | — | ⬜ |
 | Docker | Construire et inspecter l'image | C4 | — | ⬜ |
-| Checkov | Analyse statique de l'IaC (Terraform, Kubernetes) | C5 | — | ⬜ |
+| Checkov | Analyse statique de l'IaC (Terraform, Kubernetes) | C5 | 3.4.15 (Docker, même version que la CI) | ✅ |
+| Terraform | `validate` et `fmt` : vérifier que le code Terraform est cohérent et bien formaté (sans contacter GCP) | C5 | 1.9 (Docker) | ✅ |
 | pytest | Tests unitaires : doivent rester verts après chaque correction | Tous | 8.0.0 (dans `.venv`) | ✅ |
 | Python + uv | Python 3.12 (même version que la CI), installé avec `uv` dans un environnement virtuel `.venv/` (ignoré par Git) | Tous | 3.12.16 | ✅ |
 
@@ -541,7 +542,10 @@ docker run -d --name pf -p 8080:8000 payflow:apres ; curl http://localhost:8080/
 | 7.3 | Corriger `infra/k8s-deployment.yaml` | ✅ | — |
 | 7.4 | Exceptions en `checkov:skip` justifiées | ✅ | — |
 | 7.5 | Workflow `checkov.yml` (`soft_fail: false`) | ✅ | — |
-| 7.6 | PR #7, relecture par A, fusion | 🔄 | — |
+| 7.6 | Relecture par A, thème par thème | ✅ | — |
+| 7.7 | Ajouts de A : Private Service Access + justifications des exceptions | ✅ | — |
+| 7.8 | PR #7, fusion | ✅ | — |
+| 7.9 | Fermer les 2 alertes d'exception dans Security → Code scanning | ⬜ | — |
 
 **7.1 Scan initial**
 
@@ -562,9 +566,77 @@ docker run --rm -v ${PWD}/infra:/infra bridgecrew/checkov -d /infra --compact --
 
 **7.4 Exceptions**
 - `CKV_GCP_62` sur le bucket de logs : il ne peut pas se journaliser lui-même.
-- `CKV_K8S_43` (digest) : le digest n'existe qu'après le build et le scan, la CI l'injecte au déploiement.
+- `CKV_K8S_43` (digest) : le digest n'existe qu'après le build et le scan, la CI l'injecte au déploiement. Justification reformulée en 7.7 : pas de registre dans le TP, donc pas de digest réel.
 
 **7.5 `checkov.yml`** : Terraform + Kubernetes, `soft_fail: false`, SARIF, actions fixées par hash.
+
+**7.6 Relecture par A**
+
+Méthode : pour chaque thème, comparer le code avant (branche locale `c5-etat-initial`, jamais poussée) et après, puis relancer Checkov sur les seules règles du thème.
+
+```bash
+git switch -c c5-etat-initial --no-track origin/main
+docker run --rm -v "$PWD/infra":/w ghcr.io/bridgecrewio/checkov:3.4.15 -d /w --compact --quiet
+```
+- Crée une branche locale sur l'état d'origine (`--no-track` : pas de lien avec GitHub, pas de push par erreur), puis scanne `infra/`.
+- `--quiet` : n'affiche que les échecs.
+
+```bash
+git diff c5-etat-initial fix/c5-iac-checkov -- infra/main.tf
+docker run --rm -v "$PWD/infra":/w ghcr.io/bridgecrewio/checkov:3.4.15 -d /w --framework terraform --check CKV_GCP_28,CKV_GCP_29,CKV_GCP_62,CKV_GCP_78,CKV_GCP_114 --compact
+```
+- `git diff A B -- fichier` : ce qui change entre les deux branches, pour ce fichier.
+- `--check` : ne teste que les règles d'un thème (ici le bucket).
+
+| Thème | Règles Checkov | Échecs avant → après | Dans le sujet |
+|---|---|:-:|:-:|
+| Bucket GCS | `GCP_28, 29, 62, 78, 114` | 5 → 0 | ✅ |
+| Pare-feu | `GCP_2, 134` | 2 → 0 | ✅ |
+| Cloud SQL : accès | `GCP_6, 11, 14, 60, 79` | 5 → 0 | ✅ |
+| Cloud SQL : journaux (`database_flags`) | `GCP_51, 52, 53, 54, 108, 109, 110, 111, 137, 145`, `CKV2_GCP_13` | 11 → 0 | — |
+| Conteneur : droits | `K8S_16, 20, 23, 28, 29, 31, 37, 40` | 8 → 0 | ✅ |
+| Disque, ressources, image | `K8S_10, 11, 12, 13, 14, 22, 43` | 7 → 0 (1 exception) | ✅ |
+| Santé, réseau | `K8S_8, 9, 38`, `CKV2_K8S_6` | 4 → 0 | — |
+
+Les thèmes hors sujet sont corrigés parce que `soft_fail: false` impose 0 échec.
+
+**À retenir pour l'oral :**
+- Une erreur Checkov disparaît soit en corrigeant le réglage, soit en supprimant la ressource dangereuse (`GCP_28` n'est plus testée : le binding `allUsers` n'existe plus).
+- Checkov ne voit pas tout : `force_destroy = true` n'était pas signalé.
+- `imagePullPolicy: Always` : avec `:latest`, c'est la valeur par défaut ; avec `1.0.0`, la valeur par défaut devient `IfNotPresent`, donc `K8S_15` aurait échoué.
+- `log_min_duration_statement = -1` et `log_statement = ddl` : ne pas copier le texte des requêtes, donc des données sensibles, dans les logs.
+- **En Kubernetes, `# checkov:skip=` est ignoré par Checkov** : seule l'annotation `checkov.io/skip1` fonctionne. Prouvé sur une copie :
+
+```bash
+mkdir -p /tmp/c5-skiptest && cp infra/k8s-deployment.yaml /tmp/c5-skiptest/
+sed -i 's|^    checkov.io/skip1: .*|    # checkov:skip=CKV_K8S_43:test|' /tmp/c5-skiptest/k8s-deployment.yaml
+docker run --rm -v /tmp/c5-skiptest:/w ghcr.io/bridgecrewio/checkov:3.4.15 -d /w --framework kubernetes --check CKV_K8S_43 --compact
+```
+- Remplace l'annotation par le commentaire, dans une copie. Résultat : `Failed checks: 1`.
+
+```bash
+docker run --rm -v /tmp/c5-avant:/w ghcr.io/bridgecrewio/checkov:3.4.15 -d /w --quiet --compact > /dev/null; echo $?
+```
+- `$?` : code de sortie de Checkov. **1** sur l'état initial (job rouge), **0** après correction (job vert). Contrairement à Trivy (`exit-code: "1"` à ajouter), Checkov bloque déjà par défaut : `soft_fail: false` le confirme.
+
+**7.7 Ajouts de A (commit `012bd07`)**
+- **Private Service Access** dans `main.tf` : `google_compute_global_address` (plage d'adresses réservée pour Google), `google_service_networking_connection` (appairage du VPC avec le réseau de Google) et `depends_on` sur la base. Sans eux, une Cloud SQL en IP privée ne se déploie pas, et ni Checkov ni `terraform validate` ne le détectent.
+- **Justifications des 2 exceptions en français** ; celle de `CKV_K8S_43` rendue exacte : pas de registre dans le TP, donc pas de digest réel (un faux digest serait pire qu'une exception).
+
+```bash
+rm -rf /tmp/c5-tf && cp -r infra /tmp/c5-tf
+docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v /tmp/c5-tf:/w -w /w hashicorp/terraform:1.9 init -backend=false
+docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v /tmp/c5-tf:/w -w /w hashicorp/terraform:1.9 validate
+```
+- Travaille sur une copie : `init` télécharge le provider dans `.terraform/`, à ne pas mettre dans le dépôt.
+- `-u $(id -u):$(id -g)` : fichiers créés avec mon utilisateur et pas root.
+- Résultat : `Success!`, et Checkov toujours à 0 échec.
+
+**7.8** PR #7 fusionnée (`9e07795`).
+
+**7.9 Reste à faire** : l'onglet Security affiche les 2 exceptions comme alertes « open » (GitHub ne tient pas compte du marquage « ignoré » du SARIF). Les fermer à la main : Dismiss → Won't fix, avec la justification. Le chemin de l'alerte Kubernetes (`infra/infra/...`) est un défaut de Checkov, sans conséquence.
+
+**Limites connues (pour l'oral) :** la règle SSH via IAP ne protège aucune VM (il n'y en a pas) ; la NetworkPolicy n'est appliquée que si le plugin réseau du cluster la gère ; pgAudit est activé mais pas configuré (`CREATE EXTENSION`, `pgaudit.log`) ; mTLS plus strict que `ENCRYPTED_ONLY`, mais il faut gérer des certificats côté application.
 
 ---
 
@@ -590,7 +662,7 @@ docker run --rm -v ${PWD}/infra:/infra bridgecrew/checkov -d /infra --compact --
 | 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅) | §1, §2, §5 |
 | 9.2 | Rédiger les sections 3, 4 (B) | ✅ | §3, §4 |
 | 9.3 | Relecture : une page maximum | ⬜ | — |
-| 9.4 | Vérifier les 7 workflows verts et l'onglet Security | ⬜ | — |
+| 9.4 | Vérifier les 7 workflows verts et l'onglet Security (dont les 2 alertes Checkov, voir 7.9) | ⬜ | — |
 | 9.5 | Vérifier les deux noms dans l'historique Git | ⬜ | — |
 | 9.6 | 30 min d'échange A ↔ B sur tout le dépôt | ⬜ | — |
 
