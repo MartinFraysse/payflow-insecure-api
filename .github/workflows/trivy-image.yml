@@ -46,6 +46,6 @@ jobs:
           docker run -d --name payflow -p 8000:8000 "$IMAGE"
           for i in $(seq 1 15); do curl -fs http://localhost:8000/health && break; sleep 1; done
           curl -f http://localhost:8000/health || { docker logs payflow; exit 1; }
-          docker exec payflow python3 -c "import os; print('UID', os.getuid())"
+          docker exec payflow python3 -c "import os; print('UID', os.getuid()); assert os.getuid() != 0"
           docker images "$IMAGE"
           if docker exec payflow sh -c "echo ok"; then echo "Shell present"; exit 1; fi
