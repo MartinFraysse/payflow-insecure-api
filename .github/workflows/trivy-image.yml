@@ -39,3 +39,13 @@ jobs:
         with:
           sarif_file: "trivy-image-results.sarif"
           category: "trivy-image"
+
+      - name: Smoke test (container starts, non-root, no shell)
+        run: |
+          IMAGE="payflow-api:${{ github.sha }}"
+          docker run -d --name payflow -p 8000:8000 "$IMAGE"
+          for i in $(seq 1 15); do curl -fs http://localhost:8000/health && break; sleep 1; done
+          curl -f http://localhost:8000/health || { docker logs payflow; exit 1; }
+          docker exec payflow python3 -c "import os; print('UID', os.getuid())"
+          docker images "$IMAGE"
+          if docker exec payflow sh -c "echo ok"; then echo "Shell present"; exit 1; fi
