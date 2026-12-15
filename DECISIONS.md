@@ -31,7 +31,7 @@
   * **Bloquant (SARIF, `exit-code: "1"`) :** échoue sur une CVE HIGH ou CRITICAL corrigeable. Sans correctif (`ignore-unfixed`), bloquer n'aiderait personne. `limit-severities-for-sarif: true` est nécessaire : sinon l'action ignore `severity` en SARIF et bloque aussi sur les MEDIUM et LOW.
   * **Informatif (JSON, `exit-code: "0"`) :** garde toutes les gravités, sans bloquer.
   * Les actions de ce workflow sont fixées par hash de commit, car un tag peut être déplacé vers du code piégé.
-* **Protection de `main` :** la CI s'exécute après le push et ne suffit pas à empêcher une fusion. Une règle GitHub impose donc une PR et les checks Trivy et `pytest` au vert, interdit le force-push et la suppression, sans exception pour personne.
+* **Protection de `main` :** la CI s'exécute après le push et ne suffit pas à empêcher une fusion. Une règle GitHub impose donc une PR et les checks Trivy, `pytest`, Gitleaks et TruffleHog au vert, interdit le force-push et la suppression, sans exception pour personne.
 * **Preuve du blocage :** sur une branche jetable, 5 CVE MEDIUM (`jinja2` 3.1.2, commit `65c84f7`) laissent Trivy au vert ; 5 CVE HIGH (`python-multipart` 0.0.6, commit `17bc696`) le font échouer.
 
 ---
