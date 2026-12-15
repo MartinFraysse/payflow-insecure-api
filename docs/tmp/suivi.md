@@ -15,7 +15,7 @@
 | 1. Purge de l'historique | `main` (directement) | A | ✅ |
 | 2. C1 Secrets | `fix/c1-secrets-management` | A | ✅ |
 | 3. Preuve TruffleHog live | `test/c1-live-secret-proof` | A | ✅ |
-| 4. C2 SAST | `fix/c2-sast-semgrep` | A | ⬜ |
+| 4. C2 SAST | `fix/c2-sast-semgrep` | A | ✅ |
 | 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ✅ |
 | 6. C4 Docker | `fix/c4-docker-hardening` | B | ✅ |
 | 7. C5 IaC | `fix/c5-iac-checkov` | B (relu par A) | ✅ |
@@ -427,15 +427,129 @@ git reset --hard main
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 4.1 | Rebase sur `main` après la fusion de C3 | ⬜ | — |
-| 4.2 | Scan Semgrep initial (alertes + ID des règles) | ⬜ | §2 |
-| 4.3 | Corriger l'injection SQL | ⬜ | — |
-| 4.4 | Corriger l'injection de commande | ⬜ | — |
-| 4.5 | Corriger la désérialisation YAML | ⬜ | — |
-| 4.6 | Faux positif : `# nosemgrep` justifié | ⬜ | §2 |
-| 4.7 | Workflow `semgrep.yml` (SARIF + `--error`) | ⬜ | — |
-| 4.8 | `pytest` vert en local | ⬜ | — |
-| 4.9 | PR, relecture par B, fusion | ⬜ | — |
+| 4.1 | Rebase sur `main` après la fusion de C3 | ✅ | — |
+| 4.2 | Scan Semgrep initial (alertes + ID des règles) | ✅ | §2 |
+| 4.3 | Corriger l'injection SQL | ✅ | — |
+| 4.4 | Corriger l'injection de commande | ✅ | — |
+| 4.5 | Corriger la désérialisation YAML | ✅ | — |
+| 4.6 | Faux positif : `# nosemgrep` justifié | ✅ | §2 |
+| 4.7 | Workflow `semgrep.yml` (SARIF + `--error`) | ✅ | — |
+| 4.8 | `pytest` vert en local | ✅ | — |
+| 4.9 | PR #10, fusion | ✅ | — |
+| 4.10 | Fermer l'alerte MD5 dans Security → Code scanning (Won't fix) | ✅ | — |
+| 4.11 | `DECISIONS.md` §2 (faux positif) | ✅ | §2 |
+
+**4.1 Mise à jour de la branche**
+
+```bash
+git switch main && git pull
+git switch fix/c2-sast-semgrep
+git rebase main
+```
+- La branche était restée sur le premier commit après la purge (`02fc26a`), sans commit propre : le rebase l'avance simplement jusqu'à `main` (C1, C3, C4, C5 inclus).
+
+**4.2 Scan initial**
+
+```bash
+PAYFLOW_DB_PATH=/tmp/payflow_test.db pytest -q
+```
+- Référence **avant** de toucher au code : **6 passed**. La variable donne aux tests leur propre base (sinon `/tmp/payflow.db`, partagée avec l'app lancée à la main : des essais manuels pourraient fausser les tests).
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 semgrep scan --config p/default --config p/python --metrics off app/ | tee /tmp/c2-avant.txt
+```
+- Version fixée, aucune statistique envoyée (`--metrics off`).
+- **Deux jeux de règles combinés** : `p/python` seul ne voit pas l'injection SQL, `p/default` seul ne voit pas MD5.
+- Résultat : **5 alertes sur 4 lignes** de `app/main.py`.
+
+| Ligne | Règle Semgrep | Verdict |
+|:-:|---|---|
+| 28 | `python.lang.security.audit.formatted-sql-query.formatted-sql-query` + `python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query` | Vraie faille : injection SQL |
+| 40 | `python.lang.security.audit.subprocess-shell-true.subprocess-shell-true` | Vraie faille : injection de commande |
+| 47 | `python.lang.security.deserialization.avoid-pyyaml-load.avoid-pyyaml-load` | Vraie faille : désérialisation YAML |
+| 72 | `python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5` | **Faux positif** (ETag de cache, voir 4.6) |
+
+**Source → Sink :** une faille = une donnée de l'utilisateur (source) qui atteint une fonction dangereuse (sink) sans filtre (sanitizer).
+
+**4.3 Injection SQL (`GET /transactions/{merchant_id}`)** — commit `b04c529`
+- Source : `merchant_id` (URL). Sink : `cursor.execute`. Pas de sanitizer : la f-string colle le texte dans la requête.
+- Attaque : `x' OR '1'='1` → la condition est toujours vraie → **3 transactions** (tous les marchands) au lieu de 0. Avec `UNION SELECT`, lecture d'autres tables (factures).
+- Correction : requête paramétrée (`WHERE merchant_id = ?`, valeur passée à part dans `(merchant_id,)`). La base traite la valeur comme une donnée, jamais comme du SQL. Même modèle que `/invoices`, déjà sûr.
+
+```bash
+PAYFLOW_DB_PATH=/tmp/payflow_manual.db python -c "
+from fastapi.testclient import TestClient
+from app.main import app
+c = TestClient(app)
+for p in [\"M-1001\", \"x' OR '1'='1\"]:
+    r = c.get('/transactions/' + p)
+    print(p, '->', r.json()['count'], 'transactions')
+"
+```
+- `TestClient` appelle l'API sans serveur. Avant : `M-1001 -> 2`, attaque `-> 3`. Après : attaque `-> 0`.
+- Après correction : `pytest` 6 passed, Semgrep **3 alertes** (les 2 règles SQL ont disparu).
+
+**4.4 Injection de commande (`GET /diagnostics/check-host`)** — commit `98fa956`
+- Source : `host` (paramètre d'URL). Sink : `subprocess.check_output(..., shell=True)`. Pas de sanitizer.
+- Attaque : `x; whoami` → le shell enchaîne une 2ᵉ commande → **exécution de code à distance** (RCE), la plus grave des trois.
+- Correction, deux protections :
+  - commande en **liste**, sans `shell=True` : `host` n'est qu'un argument, `;` `|` `$( )` ne sont plus interprétés ;
+  - **liste blanche** `HOSTNAME_PATTERN` (lettres, chiffres, `.` et `-`, pas de `-` en premier) + `fullmatch`, sinon **400**. Défense en profondeur ; le `-` interdit en tête bloque l'**injection d'options** (`-n` lu comme une option par `echo`).
+- Après : `x; whoami` → 400 ; `pytest` 6 passed ; Semgrep **2 alertes** (YAML, MD5).
+
+**4.5 Désérialisation YAML (`POST /webhooks/parse-config`)** — commit `f3d2011`
+- Source : `payload.config_yaml`. Sink : `yaml.load(..., Loader=yaml.Loader)`, le chargeur complet.
+- Attaque : `!!python/object/apply:os.system ["touch /tmp/payflow_pwned"]` → **lire le YAML exécute la commande** (RCE). La route répond 400… mais le fichier est créé : le contrôle `isinstance(parsed, dict)` arrive **après** le chargement, donc trop tard. Variante : `user: !!python/object/apply:subprocess.check_output [[whoami]]` → 200 avec le résultat de la commande.
+- Correction : `yaml.safe_load` (types simples seulement : texte, nombres, listes, dictionnaires) dans un `try` / `except yaml.YAMLError` → **400**. Sans le `try`, une balise interdite fait planter la route (500).
+- Après : attaques → 400, aucun fichier créé ; `pytest` 6 passed ; Semgrep **1 alerte** (MD5).
+
+```bash
+PAYFLOW_DB_PATH=/tmp/payflow_manual.db python - <<'EOF'
+...  # script de démo : 3 YAML envoyés à /webhooks/parse-config
+EOF
+```
+- `python - <<'EOF'` : envoie un script à Python depuis le terminal.
+
+**À retenir :** les 3 vraies failles ont la même cause, une donnée de l'utilisateur qui devient du **code** (SQL, shell, Python).
+
+**4.6 Faux positif MD5 (`GET /invoices/{invoice_id}/etag`)** — commit `359df50`
+- Règle : `python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5` (WARNING). Semgrep repère le motif `hashlib.md5(...)`, pas son usage.
+- Source : `invoice_id:amount:currency`, données publiques lues par une requête déjà paramétrée, aucun secret.
+- Sink : un **ETag de cache HTTP** (le CDN demande « as-tu changé ? »), pas un mot de passe, une signature ni une preuve d'intégrité.
+- Collision MD5 : au pire un cache périmé, et l'attaquant ne contrôle pas les valeurs en base → pas d'impact sécurité.
+- Contrat : `test_invoice_cache_etag_format` impose le MD5 exact sur 32 caractères (SHA-256 = 64 → test et CDN cassés).
+- Exception : commentaire de justification au-dessus + `# nosemgrep: <ID de la règle>` en fin de ligne. **L'ID est indispensable** : un `# nosemgrep` nu ferait taire toutes les règles sur la ligne.
+- Résultat : Semgrep **0 alerte**, `pytest` 6 passed.
+- Alternative pour l'oral : `hashlib.md5(..., usedforsecurity=False)` (Python ≥ 3.9) déclare l'usage non sécuritaire et n'est plus signalé (testé). Non retenue : le sujet demande un `# nosemgrep`.
+- Le SARIF garde ce résultat, marqué `suppressions: inSource` : GitHub peut quand même l'afficher comme alerte ouverte (comme les exceptions Checkov) → 4.10.
+
+**4.7 `semgrep.yml`** — commit `11f3c93`
+- Même schéma que `checkov.yml` : push sur toutes les branches + PR vers `main`, moindre privilège, actions fixées par hash, SARIF envoyé avec `if: always()` (catégorie `semgrep`).
+- Le job tourne dans l'image `semgrep/semgrep:1.188.0`, fixée par **digest** (`@sha256:6b97…`) : Docker n'utilise que le digest, le tag sert de repère de lecture.
+- `--error` : code de sortie **1** dès qu'une alerte est trouvée → job rouge (équivalent de `exit-code: "1"` chez Trivy, `soft_fail: false` chez Checkov). Vérifié en local : **1** sur le code d'origine, **0** après correction.
+- Scan limité à `app/` : `tests/` utilise MD5 exprès (contrat de l'ETag) et n'est pas déployé.
+- `run: >` : YAML recolle les lignes en une seule commande (attention aux lignes en double).
+- Premier push avec `git push -u origin fix/c2-sast-semgrep` → **7 workflows verts**. Security : 1 alerte ouverte, le MD5 (n° 8), traitée en 4.10.
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.188.0 semgrep scan --config p/default --config p/python --metrics off --error app/ > /dev/null; echo $?
+```
+- Preuve locale du blocage par le code de sortie.
+
+**4.8** `pytest` relancé après chaque correction : **6 passed** à chaque fois (et `tests.yml` vert en CI).
+
+**4.9** PR #10 ouverte avec `gh pr create --base main --head fix/c2-sast-semgrep`, puis fusionnée (`--merge`).
+
+**4.10** Alerte #8 (MD5) fermée depuis GitHub : Security → Code scanning → l'alerte → Dismiss → **Won't fix**, avec la justification. Une alerte est commune à tout le dépôt : la fermer sur la branche suffit.
+
+**4.11** `DECISIONS.md` §2 rédigé sur `docs/decisions` : règle, Source → Sink, contrat métier, traitement (`nosemgrep` ciblé), rappel des 3 vraies failles corrigées.
+
+```bash
+git stash
+git switch docs/decisions
+git stash pop
+```
+- Le suivi, modifié sur la branche C2, est emporté vers `docs/decisions` (règle : jamais commité sur une branche Cx). Pas de rebase : la doc ne dépend pas du code, donc un `git push` normal suffit (pas de `--force-with-lease`).
 
 ---
 
@@ -659,7 +773,7 @@ docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v /tmp/c5-tf:/w -w /w hashico
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
 | 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | ✅ | — |
-| 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅) | §1, §2, §5 |
+| 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅, §2 ✅) | §1, §2, §5 |
 | 9.2 | Rédiger les sections 3, 4 (B) | ✅ | §3, §4 |
 | 9.3 | Relecture : une page maximum | ⬜ | — |
 | 9.4 | Vérifier les 7 workflows verts et l'onglet Security (dont les 2 alertes Checkov, voir 7.9) | ⬜ | — |

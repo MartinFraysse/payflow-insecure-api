@@ -19,8 +19,11 @@
 ---
 
 ## 2. SAST — False Positive Requalification (`app/main.py`)
-* **Endpoint & Semgrep Rule ID:** *(e.g. `GET /invoices/{invoice_id}/etag` — exact rule ID)*
-* **Source → Sink Analysis & Business Rationale:** *(explain why MD5 is non-cryptographic here, why the ETag contract must be preserved, and how `# nosemgrep` was documented)*
+* **Endpoint et règle :** `GET /invoices/{invoice_id}/etag`, règle `python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5` (WARNING) sur `hashlib.md5(...)`. Semgrep repère le motif, pas l'usage.
+* **Source → Sink :** `invoice_id` passe par une requête paramétrée ; MD5 ne hache que `invoice_id:amount:currency`, des données publiques sans secret. Le résultat est un ETag de cache HTTP : il n'authentifie rien et ne garantit aucune intégrité. Une collision donnerait au pire un cache périmé, sans impact sécurité.
+* **Contrat métier :** `test_invoice_cache_etag_format` impose le MD5 exact sur 32 caractères, attendu par le CDN ; SHA-256 (64 caractères) casserait le test et le cache.
+* **Traitement :** `# nosemgrep: <ID de la règle>` sur cette seule ligne (un `nosemgrep` sans ID ferait taire toutes les règles), justification en commentaire au-dessus ; alerte fermée dans Security (Won't fix). Alternative possible : `hashlib.md5(..., usedforsecurity=False)`.
+* **Vraies failles corrigées :** injection SQL (requête paramétrée), injection de commande (liste d'arguments sans shell + liste blanche), désérialisation YAML (`yaml.safe_load`). Semgrep (`p/default` + `p/python`, `--error`, SARIF) : 5 alertes → 0, `pytest` 6/6.
 
 ---
 
