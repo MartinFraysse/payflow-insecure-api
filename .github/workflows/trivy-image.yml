@@ -1,0 +1,51 @@
+name: DevSecOps - Trivy Container Image Scan
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write # SARIF upload to Security > Code scanning
+
+jobs:
+  trivy-image:
+    name: Build & Scan Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Docker image
+        run: docker build -t payflow-api:${{ github.sha }} .
+
+      - name: Trivy image scan (Quality Gate)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: "payflow-api:${{ github.sha }}"
+          scanners: "vuln"
+          format: "sarif"
+          output: "trivy-image-results.sarif"
+          severity: "HIGH,CRITICAL"
+          ignore-unfixed: true
+          exit-code: "1"
+          limit-severities-for-sarif: true
+
+      - name: Upload SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always()
+        with:
+          sarif_file: "trivy-image-results.sarif"
+          category: "trivy-image"
+
+      - name: Smoke test (container starts, non-root, no shell)
+        run: |
+          IMAGE="payflow-api:${{ github.sha }}"
+          docker run -d --name payflow -p 8000:8000 "$IMAGE"
+          for i in $(seq 1 15); do curl -fs http://localhost:8000/health && break; sleep 1; done
+          curl -f http://localhost:8000/health || { docker logs payflow; exit 1; }
+          docker exec payflow python3 -c "import os; print('UID', os.getuid()); assert os.getuid() != 0"
+          docker images "$IMAGE"
+          if docker exec payflow sh -c "echo ok"; then echo "Shell present"; exit 1; fi

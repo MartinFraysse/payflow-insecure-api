@@ -1,21 +1,19 @@
-# VULNERABLE DOCKERFILE — Accumulates the 3 critical containerization mistakes!
-FROM python:3.12
-
-WORKDIR /app
-
-# Installs unnecessary attack & debug tools directly into production image
-RUN apt-get update && apt-get install -y \
-    curl \
-    wget \
-    netcat-openbsd \
-    vim
-
+# ---------- Stage 1 : builder (temporary, never shipped) ----------
+# Same Python version as the Distroless debian13 runtime (3.13)
+FROM python:3.13-slim-trixie AS builder
+WORKDIR /build
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install --no-cache-dir --target=/deps -r requirements.txt
 
-# Copies the entire repository (including .git, infra, tests) without .dockerignore
-COPY . .
-
-# Runs as root (UID 0) by default!
+# ---------- Stage 2 : minimal runtime ----------
+# Distroless: no shell, no apt, no curl/wget/nc/vim. Tag nonroot = UID 65532
+FROM gcr.io/distroless/python3-debian13:nonroot
+WORKDIR /app
+ENV PYTHONPATH=/deps \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+COPY --from=builder /deps /deps
+COPY app ./app
+USER 65532:65532
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["python3", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
