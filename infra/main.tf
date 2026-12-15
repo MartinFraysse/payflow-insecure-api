@@ -21,6 +21,22 @@ resource "google_compute_network" "payflow_vpc" {
   auto_create_subnetworks = false
 }
 
+# 0b. Private IP range reserved for Google-managed services (Cloud SQL)
+resource "google_compute_global_address" "private_ip_range" {
+  name          = "payflow-private-ip-range"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 16
+  network       = google_compute_network.payflow_vpc.id
+}
+
+# 0c. Private Service Access: peering between our VPC and Google's service network
+resource "google_service_networking_connection" "private_vpc_connection" {
+  network                 = google_compute_network.payflow_vpc.id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = [google_compute_global_address.private_ip_range.name]
+}
+
 # 1. GCS bucket for merchant invoices & payment exports
 #    - no public access (allUsers binding removed + public access prevention enforced)
 #    - uniform bucket-level access (IAM only, no legacy ACLs)
@@ -140,4 +156,7 @@ resource "google_sql_database_instance" "payflow_db" {
       value = "on"
     }
   }
+
+  # The private IP (private_network) only works once the peering with Google exists
+  depends_on = [google_service_networking_connection.private_vpc_connection]
 }
