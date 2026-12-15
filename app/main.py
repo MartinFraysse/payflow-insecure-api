@@ -1,5 +1,5 @@
-import re
 import hashlib
+import re
 import subprocess
 import yaml
 from fastapi import FastAPI, HTTPException
@@ -12,6 +12,7 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION)
 init_db()
 
 HOSTNAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+
 
 class WebhookConfigPayload(BaseModel):
     config_yaml: str
@@ -38,7 +39,7 @@ def list_merchant_transactions(merchant_id: str):
 
 @app.get("/diagnostics/check-host")
 def check_partner_host(host: str):
-     # Allowlist: letters, digits, dots and hyphens only; must not start with "-" (option injection)
+    # Allowlist: letters, digits, dots and hyphens only; must not start with "-" (option injection)
     if not HOSTNAME_PATTERN.fullmatch(host):
         raise HTTPException(status_code=400, detail="Invalid host")
     # No shell: arguments are passed as a list, so ; | && $( ) are never interpreted
@@ -48,8 +49,11 @@ def check_partner_host(host: str):
 
 @app.post("/webhooks/parse-config")
 def parse_webhook_config(payload: WebhookConfigPayload):
-    # Unsafe YAML deserialization using full Loader
-    parsed = yaml.load(payload.config_yaml, Loader=yaml.Loader)
+    # safe_load only builds plain types (str, int, list, dict): no Python object, no code execution
+    try:
+        parsed = yaml.safe_load(payload.config_yaml)
+    except yaml.YAMLError:
+        raise HTTPException(status_code=400, detail="Invalid YAML")
     if not isinstance(parsed, dict):
         raise HTTPException(status_code=400, detail="Invalid YAML mapping")
     return {"status": "parsed", "config": parsed}
