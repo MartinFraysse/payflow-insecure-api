@@ -19,7 +19,7 @@
 | 5. C3 Dépendances | `fix/c3-sca-dependencies` | B | ✅ |
 | 6. C4 Docker | `fix/c4-docker-hardening` | B | ✅ |
 | 7. C5 IaC | `fix/c5-iac-checkov` | B (relu par A) | ✅ |
-| 8. C6 Priorisation | `feat/c6-triage-prioritization` | A | ⬜ |
+| 8. C6 Priorisation | `feat/c6-triage-prioritization` | A | ✅ |
 | 9. DECISIONS.md et rendu | `docs/decisions` | A + B | 🔄 |
 
 Sections de `DECISIONS.md` : §1 Secrets (A) · §2 Faux positif SAST (A) · §3 CVE transitive (B) · §4 Docker avant/après (B) · §5 Triage réel/mock (A).
@@ -760,11 +760,73 @@ docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v /tmp/c5-tf:/w -w /w hashico
 
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
-| 8.1 | Compléter les `# TODO` de `triage/prioritize.py` | ⬜ | — |
-| 8.2 | Lancer sur le jeu mock (`vuln_export.json`) | ⬜ | §5 |
-| 8.3 | Lancer sur le scan Trivy réel | ⬜ | §5 |
-| 8.4 | Générer `triage/report_p0_p4.md` (mock, réel, comparatif) | ⬜ | §5 |
-| 8.5 | PR, relecture par B, fusion | ⬜ | — |
+| 8.0 | Mettre la branche à jour sur `main` | ✅ | — |
+| 8.1 | `evaluate_vulnerability` : score et P0 à P4 | ✅ | §5 |
+| 8.2 | `parse_trivy_report` : lecture du JSON Trivy | ✅ | — |
+| 8.3 | Test sur le mock (2/2/2/3/3) | ✅ | §5 |
+| 8.4 | Preuves KEV + atteignabilité, `enrich_trivy_findings` | ✅ | §5 |
+| 8.5 | Rapport : `ranking_table` (tableau de classement) | ✅ | — |
+| 8.6 | Rapport : `generate_markdown_report` | ✅ | §5 |
+| 8.7 | Brancher l'enrichissement et le rapport dans `main()` | ✅ | — |
+| 8.8 | Lancer `python triage/prioritize.py`, ce qui génère `triage/report_p0_p4.md` | ✅ | §5 |
+| 8.9 | Commit, mise à jour sur `main`, PR #12, fusion | ✅ | — |
+| 8.10 | DECISIONS §5 (sur `docs/decisions`) | ✅ | §5 |
+
+**8.0** La branche avait été créée juste après la purge (`02fc26a`), sans aucun commit à elle.
+```bash
+git switch main && git pull
+git switch feat/c6-triage-prioritization
+git rebase main
+```
+- `rebase main` : comme la branche n'a aucun commit propre, Git la fait simplement avancer jusqu'à `main`. Elle récupère C1 à C5, dont l'export Trivy de B (`triage/trivy_initial_report.json`, commit `cca90a7`).
+
+**8.1 `evaluate_vulnerability`** ✅ : Score = Contexte × Sévérité × Exploitabilité, puis priorité via la table `PRIORITY_MATRIX` (du seuil le plus haut au plus bas, `break` au premier atteint).
+- **Multiplication :** une CVE `UNREACHABLE` (exploitabilité 0) tombe à 0, donc en P4, quel que soit son CVSS. Exemple : xz-utils, CVSS 10, finit en P4 (3×3×0).
+- **Crochets `[...]` plutôt que `.get()` :** une valeur inconnue fait planter le script au lieu de lui donner un score inventé.
+- **Test sur le mock :** 2 P0, 2 P1, 2 P2, 3 P3, 3 P4, conforme au calcul à la main.
+
+**8.2 `parse_trivy_report`** ✅ : lit `Results[].Vulnerabilities[]` du JSON Trivy (repli sur le SARIF si le JSON manque) et produit le même format que le mock.
+- CVSS : note NVD, sinon GHSA.
+- Trivy ne fournit que la sévérité. `asset_context` (`INTERNET_FACING_CRITICAL`) et `exploitability` (`NO_KNOWN_EXPLOIT`) sont des **valeurs par défaut**.
+- **Scan brut :** 28 CVE, 12 P2 (les HIGH) et 16 P3, **aucun P0 ni P1**. Sans contexte, rien ne ressort comme urgent.
+- Piège rencontré : `IndentationError` (5 espaces au lieu de 4). Vérification : `python -m py_compile triage/prioritize.py`.
+
+**8.4 Enrichissement (preuves)**
+- **CISA KEV** (catalogue officiel, version 2026.12.16) : **aucune** des 28 CVE n'y figure. Les 2 CVE marquées `CISA_KEV_EXPLOITED` dans le mock n'y sont pas non plus : le mock est fictif.
+- **Atteignabilité :** `app/` n'importe ni `requests`, ni `urllib3`, ni `jinja2`, ni `pytest`. `uv pip show` montre que seul `requests` dépend de `urllib3`, et que rien ne dépend des autres.
+```bash
+grep -n "import" app/*.py
+uv pip show requests urllib3 jinja2 python-multipart pytest | grep -E "^(Name|Required-by)"
+```
+- `grep` : liste tous les imports de l'appli. On n'y trouve que `os`, `sqlite3`, `hashlib`, `re`, `subprocess`, `yaml`, `fastapi`, `pydantic` et `app.*`.
+- `uv pip show` : `Required-by` liste les paquets qui ont besoin de celui-ci. Il est vide partout, sauf `urllib3 ← requests`.
+- Conclusion : ni l'appli ni ses dépendances n'exécutent ces paquets, donc `UNREACHABLE`.
+- `pytest` est **installé dans l'image de prod** (le Dockerfile installe tout `requirements.txt`) mais n'est jamais lancé. Piste d'amélioration : un `requirements-dev.txt` séparé.
+- `enrich_trivy_findings` + `REACHABILITY_OVERRIDES` (paquet → justification) : copie de chaque CVE (`{**f, ...}`), passée en `UNREACHABLE` si son paquet est listé. Le brut reste intact pour la comparaison. **Résultat :** brut 12 P2 / 16 P3, enrichi 5 P2 / 4 P3 / 19 P4.
+- Vérification KEV refaite par A :
+```bash
+curl -sL https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o /tmp/kev.json
+```
+  puis un script Python qui croise les 28 CVE avec l'ensemble des `cveID` du catalogue, avec pour résultat « aucune dans le KEV ». Le catalogue n'est pas versionné (il change chaque jour) : on note seulement la date de vérification.
+- `python-multipart` est gardé en `NO_KNOWN_EXPLOIT` (choix prudent) : c'est l'analyseur HTTP d'une API exposée, et il suffirait d'ajouter une route `Form`/`UploadFile` pour qu'il devienne atteignable.
+
+**8.5 à 8.8 Rapport** : `ranking_table` (un tableau de classement, réutilisé pour le mock et pour Trivy) et `generate_markdown_report` (synthèse à 3 colonnes Mock / Trivy brut / Trivy enrichi, tableau des métadonnées absentes d'un scanner brut, classements, preuves). Libellés en français. Démo : `python triage/prioritize.py`.
+
+**8.9 Commit et PR #12**
+```bash
+git add triage/prioritize.py      # puis commit feat(triage)
+git add triage/report_p0_p4.md    # puis commit docs(triage)
+git stash
+git switch main && git pull
+git switch feat/c6-triage-prioritization
+git rebase main
+git stash pop
+git push -u origin feat/c6-triage-prioritization
+gh pr create --base main ...
+```
+- 2 commits : le code, puis le rapport généré. `suivi.md` n'est jamais ajouté.
+- `rebase` après le `pull` : la branche part du `main` qui contient la PR #11 (actions fixées par hash).
+- Le « Warning: 1 uncommitted change » de `gh` concerne `suivi.md` : c'est normal.
 
 ---
 
@@ -773,12 +835,14 @@ docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v /tmp/c5-tf:/w -w /w hashico
 | # | Étape | État | DECISIONS |
 |---|---|---|---|
 | 9.0 | Committer le suivi et les rapports Gitleaks dans `docs/tmp/` | ✅ | — |
-| 9.1 | Rédiger les sections 1, 2, 5 (A) | 🔄 (§1 ✅, §2 ✅) | §1, §2, §5 |
+| 9.1 | Rédiger les sections 1, 2, 5 (A) | ✅ | §1, §2, §5 |
 | 9.2 | Rédiger les sections 3, 4 (B) | ✅ | §3, §4 |
-| 9.3 | Relecture : une page maximum | ⬜ | — |
+| 9.3 | Relecture : version raccourcie (1 191 → 837 mots, sans retirer de preuve), Antonin ajouté aux auteurs | 🔄 (relecture de B) | — |
 | 9.4 | Vérifier les 7 workflows verts et l'onglet Security (dont les 2 alertes Checkov, voir 7.9) | ⬜ | — |
 | 9.5 | Vérifier les deux noms dans l'historique Git | ⬜ | — |
 | 9.6 | 30 min d'échange A ↔ B sur tout le dépôt | ⬜ | — |
+
+**9.3 Remarque :** en scannant `docs/decisions` avec Semgrep, on a obtenu 5 alertes. Ce n'est pas une régression : la branche était en retard sur `main` (créée avant la fusion de la C2). Après `git rebase main`, elle contient le code corrigé. Le `rebase` a réécrit ses commits, d'où le `git push --force-with-lease` (et non un `git pull`, qui mélangerait l'ancienne et la nouvelle version).
 
 **9.0** Le suivi et les deux rapports Gitleaks (valeurs masquées par `--redact`) sont versionnés dans `docs/tmp/`.
 - **Laissés hors du dépôt :** `secrets_a_purger.txt` (secrets en clair : le committer annulerait la purge) et les PDF de cours (supports de l'intervenant, dépôt public).
